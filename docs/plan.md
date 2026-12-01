@@ -56,10 +56,12 @@ per architecture.
 
   1. **Tiny-fixture scripts do two jobs.** Most `pin_*_tiny.py` scripts build the random
      checkpoint (`torch.manual_seed`, `save_pretrained`) as well as computing its golden.
-     refforward only does the second. Deleting such a script leaves nothing that can rebuild
-     the fixture. Either the existing fixtures are declared frozen (rebuilt only by an
-     anchor-side Python run), or refforward gains a fixture writer; a Go writer would produce
-     different random weights from PyTorch's, so its fixtures would need their own HF anchor.
+     refforward only does the second. **Decided 2026-12-01: the existing tiny fixtures are
+     frozen.** A cutover keeps the fixture's checkpoint as committed and moves only golden
+     generation to refforward; the fixture-building half of the script moves to an anchor-side
+     script that is run only when a fixture itself must change. A Go fixture writer was
+     rejected: it would produce different random weights from PyTorch's, so every fixture it
+     wrote would need a new HF anchor.
   2. **goinfer has a second golden schema.** Several families (granite, smollm3, ministral3,
      olmo3) store `ids`, `argmax`, `top_k`, `sample` and `stats`, with full logits in a
      separate gitignored `*_full.json`; tiny text goldens also carry a `config` block. The
