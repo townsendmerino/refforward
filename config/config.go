@@ -45,6 +45,7 @@ type rawLlamaConfig struct {
 	MLPBias             bool        `json:"mlp_bias"`
 	HiddenAct           string      `json:"hidden_act"`
 	SlidingWindow       *int        `json:"sliding_window"`
+	UseSlidingWindow    *bool       `json:"use_sliding_window"`
 }
 
 type rawRopeCfg struct {
@@ -80,7 +81,10 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, mistral)", raw.ModelType)
 	}
 
-	if raw.SlidingWindow != nil && *raw.SlidingWindow > 0 {
+	// Qwen2 configs carry sliding_window even when it is off; HF applies it only when
+	// use_sliding_window is true (default false). Mistral has no such switch.
+	slidingOff := raw.ModelType == "qwen2" && (raw.UseSlidingWindow == nil || !*raw.UseSlidingWindow)
+	if raw.SlidingWindow != nil && *raw.SlidingWindow > 0 && !slidingOff {
 		return Llama{}, fmt.Errorf("sliding_window=%d is not implemented", *raw.SlidingWindow)
 	}
 	if raw.HiddenAct != "" && raw.HiddenAct != "silu" {

@@ -75,6 +75,11 @@ func TestParseRejectsUnsupported(t *testing.T) {
 			wantSub: "gemma3",
 		},
 		{
+			name:    "qwen2_use_sliding_window",
+			json:    `{"model_type":"qwen2","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"sliding_window":4096,"use_sliding_window":true}`,
+			wantSub: "sliding_window",
+		},
+		{
 			name:    "mistral_sliding_window",
 			json:    `{"model_type":"mistral","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"sliding_window":4096}`,
 			wantSub: "sliding_window",
@@ -116,5 +121,17 @@ func TestParseRejectsUnsupported(t *testing.T) {
 				t.Fatalf("Parse(%s) error = %q, want substring %q", tc.name, err.Error(), tc.wantSub)
 			}
 		})
+	}
+}
+
+// Qwen2.5 checkpoints ship sliding_window alongside use_sliding_window=false.
+func TestParseQwen2SlidingWindowOff(t *testing.T) {
+	t.Parallel()
+	m, err := Parse([]byte(`{"model_type":"qwen2","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"sliding_window":32768,"use_sliding_window":false}`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if m.ModelType != "qwen2" {
+		t.Fatalf("ModelType = %q", m.ModelType)
 	}
 }
