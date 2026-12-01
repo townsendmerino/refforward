@@ -1,0 +1,156 @@
+// Command refforward runs a naive float64 reference forward pass on a Hugging
+// Face safetensors checkpoint and writes a golden JSON (or .json.gz) file.
+package main
+
+import (
+	"compress/gzip"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/townsendmerino/refforward/forward"
+)
+
+// Golden matches the schema goinfer's text-forward parity tests read.
+type Golden struct {
+	Note            string    `json:"note"`
+	PromptIDs       []int     `json:"prompt_ids"`
+	Argmax          int       `json:"argmax"`
+	LastLogits      []float64 `json:"last_logits"`
+	NNew            int       `json:"n_new"`
+	ContinuationIDs []int     `json:"continuation_ids"`
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "refforward: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	fs := flag.NewFlagSet("refforward", flag.ContinueOnError)
+	ckpt := fs.String("ckpt", "", "checkpoint directory containing config.json and safetensors")
+	promptFlag := fs.String("prompt-ids", "", "comma-separated prompt token IDs (e.g. 2,7,42)")
+	nNew := fs.Int("n-new", 0, "number of greedy continuation tokens to generate")
+	outPath := fs.String("out", "", "output golden JSON path")
+	gz := fs.Bool("gz", false, "gzip-compress output (appends .gz if -out does not end in .gz)")
+	note := fs.String("note", "", "optional note stored in the golden JSON")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *ckpt == "" {
+		return fmt.Errorf("-ckpt is required")
+	}
+	if *promptFlag == "" {
+		return fmt.Errorf("-prompt-ids is required")
+	}
+	if *outPath == "" {
+		return fmt.Errorf("-out is required")
+	}
+	if *nNew < 0 {
+		return fmt.Errorf("-n-new must be non-negative, got %d", *nNew)
+	}
+
+	promptIDs, err := parseIDs(*promptFlag)
+	if err != nil {
+		return fmt.Errorf("-prompt-ids: %w", err)
+	}
+
+	model, err := forward.Load(*ckpt)
+	if err != nil {
+		return fmt.Errorf("load checkpoint: %w", err)
+	}
+
+	lastLogits, cont, err := model.GreedyContinue(promptIDs, *nNew)
+	if err != nil {
+		return fmt.Errorf("forward: %w", err)
+	}
+
+	goldenNote := *note
+	if goldenNote == "" {
+		goldenNote = fmt.Sprintf("refforward float64 (%s)", model.Config().ModelType)
+	}
+
+	golden := Golden{
+		Note:            goldenNote,
+		PromptIDs:       promptIDs,
+		Argmax:          forward.Argmax(lastLogits),
+		LastLogits:      lastLogits,
+		NNew:            *nNew,
+		ContinuationIDs: cont,
+	}
+
+	dest := *outPath
+	if *gz && !strings.HasSuffix(dest, ".gz") {
+		dest += ".gz"
+	}
+
+	if err := writeGolden(dest, *gz, golden); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "wrote %s  argmax=%d  continuation=%v\n", dest, golden.Argmax, golden.ContinuationIDs)
+	return nil
+}
+
+func parseIDs(s string) ([]int, error) {
+	var ids []int
+	for part := range strings.SplitSeq(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, fmt.Errorf("empty token ID in %q", s)
+		}
+		v, err := strconv.Atoi(part)
+		if err != nil {
+			return nil, fmt.Errorf("invalid token ID %q: %w", part, err)
+		}
+		ids = append(ids, v)
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("no token IDs provided")
+	}
+	return ids, nil
+}
+
+func writeGolden(path string, compress bool, g Golden) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", dir, err)
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+
+	var w io.Writer = f
+	var gzw *gzip.Writer
+	if compress {
+		gzw = gzip.NewWriter(f)
+		w = gzw
+	}
+
+	enc := json.NewEncoder(w)
+	encErr := enc.Encode(g)
+
+	var closeErr error
+	if gzw != nil {
+		closeErr = gzw.Close()
+	}
+	if err := f.Close(); closeErr == nil {
+		closeErr = err
+	}
+	if encErr != nil {
+		return fmt.Errorf("encode %s: %w", path, encErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close %s: %w", path, closeErr)
+	}
+	return nil
+}

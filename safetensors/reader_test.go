@@ -1,0 +1,235 @@
+package safetensors
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+type testTensorSpec struct {
+	name  string
+	dtype string
+	shape []int
+	raw   []byte
+}
+
+func writeTestSafetensors(t *testing.T, path string, specs []testTensorSpec) {
+	t.Helper()
+	hdr := make(map[string]any, len(specs)+1)
+	hdr["__metadata__"] = map[string]string{"format": "pt"}
+	var payload []byte
+	for _, sp := range specs {
+		start := len(payload)
+		payload = append(payload, sp.raw...)
+		end := len(payload)
+		hdr[sp.name] = map[string]any{
+			"dtype":        sp.dtype,
+			"shape":        sp.shape,
+			"data_offsets": []int{start, end},
+		}
+	}
+	hdrBytes, err := json.Marshal(hdr)
+	if err != nil {
+		t.Fatalf("marshal header: %v", err)
+	}
+	buf := make([]byte, 8+len(hdrBytes)+len(payload))
+	binary.LittleEndian.PutUint64(buf[:8], uint64(len(hdrBytes)))
+	copy(buf[8:], hdrBytes)
+	copy(buf[8+len(hdrBytes):], payload)
+	if err := os.WriteFile(path, buf, 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func u16Bytes(vals ...uint16) []byte {
+	b := make([]byte, 2*len(vals))
+	for i, v := range vals {
+		binary.LittleEndian.PutUint16(b[2*i:], v)
+	}
+	return b
+}
+
+func f32Bytes(vals ...float32) []byte {
+	b := make([]byte, 4*len(vals))
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(b[4*i:], math.Float32bits(v))
+	}
+	return b
+}
+
+func TestReadSingleDTypes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// F32 file.
+	f32Path := filepath.Join(dir, "f32.safetensors")
+	writeTestSafetensors(t, f32Path, []testTensorSpec{
+		{name: "w", dtype: "F32", shape: []int{2, 2}, raw: f32Bytes(1.5, -2.25, 0.0, 4.0)},
+	})
+	st, err := OpenFile(f32Path)
+	if err != nil {
+		t.Fatalf("OpenFile(f32): %v", err)
+	}
+	got, err := st.Read("w")
+	if err != nil {
+		t.Fatalf("Read(w): %v", err)
+	}
+	wantF32 := []float64{1.5, -2.25, 0.0, 4.0}
+	if got.DType != "F32" || !slices.Equal(got.Shape, []int{2, 2}) || !slices.Equal(got.Data, wantF32) {
+		t.Fatalf("F32 tensor = %+v, want shape [2 2] data %v", got, wantF32)
+	}
+
+	// BF16 file.
+	bf16Path := filepath.Join(dir, "bf16.safetensors")
+	writeTestSafetensors(t, bf16Path, []testTensorSpec{
+		{name: "b", dtype: "BF16", shape: []int{3}, raw: u16Bytes(0x3f80, 0xc000, 0x3fc0)},
+	})
+	st, err = OpenFile(bf16Path)
+	if err != nil {
+		t.Fatalf("OpenFile(bf16): %v", err)
+	}
+	got, err = st.Read("b")
+	if err != nil {
+		t.Fatalf("Read(b): %v", err)
+	}
+	wantBF16 := []float64{1.0, -2.0, 1.5}
+	if got.DType != "BF16" || !slices.Equal(got.Shape, []int{3}) || !slices.Equal(got.Data, wantBF16) {
+		t.Fatalf("BF16 tensor = %+v, want shape [3] data %v", got, wantBF16)
+	}
+
+	// F16 file.
+	f16Path := filepath.Join(dir, "f16.safetensors")
+	writeTestSafetensors(t, f16Path, []testTensorSpec{
+		{name: "h", dtype: "F16", shape: []int{1, 3}, raw: u16Bytes(0x3c00, 0xbc00, 0x3e00)},
+	})
+	st, err = OpenFile(f16Path)
+	if err != nil {
+		t.Fatalf("OpenFile(f16): %v", err)
+	}
+	got, err = st.Read("h")
+	if err != nil {
+		t.Fatalf("Read(h): %v", err)
+	}
+	wantF16 := []float64{1.0, -1.0, 1.5}
+	if got.DType != "F16" || !slices.Equal(got.Shape, []int{1, 3}) || !slices.Equal(got.Data, wantF16) {
+		t.Fatalf("F16 tensor = %+v, want shape [1 3] data %v", got, wantF16)
+	}
+}
+
+func TestOpenDirSharded(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	writeTestSafetensors(t, filepath.Join(dir, "model-00001-of-00002.safetensors"), []testTensorSpec{
+		{name: "a", dtype: "F32", shape: []int{2}, raw: f32Bytes(1.0, 2.0)},
+	})
+	writeTestSafetensors(t, filepath.Join(dir, "model-00002-of-00002.safetensors"), []testTensorSpec{
+		{name: "b", dtype: "BF16", shape: []int{2}, raw: u16Bytes(0x4040, 0xc080)}, // 3.0, -4.0
+	})
+	idx := map[string]any{
+		"weight_map": map[string]string{
+			"a": "model-00001-of-00002.safetensors",
+			"b": "model-00002-of-00002.safetensors",
+		},
+	}
+	idxBytes, _ := json.Marshal(idx)
+	if err := os.WriteFile(filepath.Join(dir, indexFileName), idxBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := OpenDir(dir)
+	if err != nil {
+		t.Fatalf("OpenDir(sharded): %v", err)
+	}
+	if !slices.Equal(st.Names(), []string{"a", "b"}) {
+		t.Fatalf("Names() = %v, want [a b]", st.Names())
+	}
+	ta, err := st.Read("a")
+	if err != nil || !slices.Equal(ta.Data, []float64{1.0, 2.0}) {
+		t.Fatalf("Read(a) = %v, err=%v", ta.Data, err)
+	}
+	tb, err := st.Read("b")
+	if err != nil || !slices.Equal(tb.Data, []float64{3.0, -4.0}) {
+		t.Fatalf("Read(b) = %v, err=%v", tb.Data, err)
+	}
+}
+
+func TestMalformedHeadersReturnErrors(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	makeRaw := func(hdr string, payload []byte) []byte {
+		b := make([]byte, 8+len(hdr)+len(payload))
+		binary.LittleEndian.PutUint64(b[:8], uint64(len(hdr)))
+		copy(b[8:], hdr)
+		copy(b[8+len(hdr):], payload)
+		return b
+	}
+
+	tooBigLen := make([]byte, 16)
+	binary.LittleEndian.PutUint64(tooBigLen[:8], 9999)
+
+	zeroLen := make([]byte, 16)
+	binary.LittleEndian.PutUint64(zeroLen[:8], 0)
+
+	cases := []struct {
+		name string
+		raw  []byte
+	}{
+		{"too_small", []byte{1, 2, 3}},
+		{"zero_header_len", zeroLen},
+		{"header_past_eof", tooBigLen},
+		{"bad_json", makeRaw("{not-json", nil)},
+		{"null_json", makeRaw("null", nil)},
+		{"non_object_tensor", makeRaw(`{"a": 123}`, nil)},
+		{"unknown_dtype", makeRaw(`{"a":{"dtype":"BOGUS","shape":[1],"data_offsets":[0,4]}}`, make([]byte, 4))},
+		{"offsets_wrong_len", makeRaw(`{"a":{"dtype":"F32","shape":[1],"data_offsets":[0]}}`, make([]byte, 4))},
+		{"offsets_reversed", makeRaw(`{"a":{"dtype":"F32","shape":[1],"data_offsets":[4,0]}}`, make([]byte, 4))},
+		{"offsets_past_eof", makeRaw(`{"a":{"dtype":"F32","shape":[1],"data_offsets":[0,8]}}`, make([]byte, 4))},
+		{"size_mismatch", makeRaw(`{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,4]}}`, make([]byte, 4))},
+		{"negative_shape", makeRaw(`{"a":{"dtype":"F32","shape":[-1],"data_offsets":[0,4]}}`, make([]byte, 4))},
+		{"shape_overflow", makeRaw(`{"a":{"dtype":"F32","shape":[1073741824,1073741824,1073741824],"data_offsets":[0,4]}}`, make([]byte, 4))},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, tc.name+".safetensors")
+			if err := os.WriteFile(p, tc.raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenFile(p); err == nil {
+				t.Fatalf("OpenFile(%s) succeeded, want error", tc.name)
+			}
+		})
+	}
+
+	// Unsupported dtype at Read time (valid safetensors I64 tensor).
+	i64Path := filepath.Join(dir, "i64.safetensors")
+	writeTestSafetensors(t, i64Path, []testTensorSpec{
+		{name: "idx", dtype: "I64", shape: []int{1}, raw: make([]byte, 8)},
+	})
+	st, err := OpenFile(i64Path)
+	if err != nil {
+		t.Fatalf("OpenFile(i64): %v", err)
+	}
+	if _, err := st.Read("idx"); err == nil {
+		t.Fatalf("Read(I64) succeeded, want unsupported dtype error")
+	}
+
+	// Sharded path traversal rejection.
+	badDir := filepath.Join(dir, "bad-shard")
+	if err := os.MkdirAll(badDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	badIdx := `{"weight_map":{"w":"../escape.safetensors"}}`
+	if err := os.WriteFile(filepath.Join(badDir, indexFileName), []byte(badIdx), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenDir(badDir); err == nil {
+		t.Fatalf("OpenDir with ../ shard succeeded, want error")
+	}
+}

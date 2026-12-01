@@ -1,0 +1,56 @@
+# refforward plan
+
+`refforward` is a pure-Go, float64 reference forward pass for Hugging Face safetensors
+checkpoints. It serves as an independent parity oracle for `goinfer` (LLM inference) and
+`aikit` (embedding, retrieval, and vision encoders), replacing most of their PyTorch/HF
+golden-generation scripts while keeping PyTorch as the root of trust via one anchor test
+per architecture.
+
+## Five load-bearing rules
+
+1. **Standard library only.** `go.mod` has no `require` directives. Never import `goinfer`,
+   `aikit`, or any third-party module.
+2. **Own weight reader.** Read single-file and sharded safetensors (`F32`, `BF16`, `F16`)
+   with `refforward`'s own validated reader. No GGUF.
+3. **Naive float64 math.** Textbook attention, MLP, norms, and RoPE in plain loops, in
+   `float64`. No SIMD, no assembly, no tiling, no concurrency tricks. Readability doubles
+   as an executable spec for each architecture.
+4. **Anchored.** An architecture is trusted only after a committed test reproduces an HF
+   golden (argmax, continuation IDs, and last-token logits within tolerance).
+5. **Guarded.** A test fails if `go.mod` gains a `require` or any non-test `.go` file
+   imports a package outside the Go standard library or this module.
+
+## Phases
+
+- **Phase 0 — Cluster survey (`docs/phase0-clusters.md`).** Inventory every Python script
+  in `goinfer/scripts/` (importing `torch`, `transformers`, `safetensors`, or `numpy`) and
+  `aikit/scripts/oracle/`. Classify each as `forward-oracle`, `weight-space`, or `probe`,
+  group the forward architectures by shared math primitives, and order Phase 2 cheapest first.
+- **Phase 1 — Llama cluster.** Implement `safetensors/`, `config/`, `forward/`, and
+  `cmd/refforward/` for the baseline decoder (`llama`, `qwen2`, `mistral` without sliding
+  window), guarded by boundary tests, reader/dtype unit tests, and anchored against the
+  committed `testdata/llama-tiny/` checkpoint and `testdata/llama_tiny_text_golden.json`.
+- **Phase 2 — Expand by cluster.** Add reusable primitives and architecture families in
+  ascending cost order from `docs/phase0-clusters.md`: dense GQA variants (QK-norm,
+  sliding window, NoPE, YaRN, partial/M-RoPE), plain MoE, bidirectional encoders (BERT /
+  RoBERTa / Nomic / GTE), Gemma 1–4, classic LayerNorm/parallel blocks (GPT-2, Cohere),
+  MLA (DeepSeek / Kimi), hybrid recurrent/SSM (LFM2, Mamba-2, DeltaNet, KDA), and vision /
+  audio towers. Each family ships with its own HF anchor golden.
+- **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
+  `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
+  the existing Python oracle agree within tolerance on the same checkpoint and prompt.
+  Delete the Python generator in the same consumer commit that switches to `refforward`.
+
+## Open question: HF anchor precision (`f32` vs `bf16`)
+
+Real checkpoints are distributed in `bf16` (or `f16`), while tiny synthetic fixtures are
+saved in `f32`. When generating an HF anchor golden on CPU:
+
+- **Recommend `f32` wherever RAM permits.** Loading `bf16` weights and upcasting to `f32`
+  in PyTorch avoids `bf16` matmul/accumulation rounding noise (~1e-2 drift across layers),
+  so `refforward`'s `float64` forward matches HF `f32` to ~1e-6 (cosine >= 0.999999) and
+  catches subtle math bugs (wrong epsilon, transposed norm, off-by-one RoPE) immediately.
+- **Accept `bf16` anchors only for checkpoints too large to upcast on available RAM**
+  (e.g., 14B–80B models where HF runs in `bf16` or streamed/offloaded). For those, anchor
+  the architecture's math tightly on a tiny `f32` fixture first, and treat the real `bf16`
+  golden as a looser scale/weight-wiring gate.
