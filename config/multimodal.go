@@ -1,0 +1,187 @@
+// Multimodal wrapper config unwrapping and M-RoPE parameter resolution for
+// text decoders inside vision-language checkpoints (glm_ocr, qwen2_5_vl, qwen3_vl).
+
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+type rawWrapperConfig struct {
+	ModelType         string          `json:"model_type"`
+	TieWordEmbeddings *bool           `json:"tie_word_embeddings"`
+	TextConfig        json.RawMessage `json:"text_config"`
+}
+
+// parseRawConfig decodes data into a rawLlamaConfig. For multimodal wrapper
+// configs (glm_ocr, qwen2_5_vl, qwen3_vl), it unwraps text_config and ignores
+// vision_config so the text decoder can be loaded directly; standalone *_text
+// configs are normalized to their parent family name.
+func parseRawConfig(data []byte) (rawLlamaConfig, error) {
+	var wrap rawWrapperConfig
+	if err := json.Unmarshal(data, &wrap); err != nil {
+		return rawLlamaConfig{}, fmt.Errorf("parse config JSON: %w", err)
+	}
+
+	switch wrap.ModelType {
+	case "glm_ocr", "qwen2_5_vl", "qwen3_vl":
+		trimmed := bytes.TrimSpace(wrap.TextConfig)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			// Qwen2.5-VL Hub configs may be saved as flat dicts without text_config.
+			if wrap.ModelType == "qwen2_5_vl" {
+				var raw rawLlamaConfig
+				if err := json.Unmarshal(data, &raw); err != nil {
+					return rawLlamaConfig{}, fmt.Errorf("parse config JSON: %w", err)
+				}
+				return raw, nil
+			}
+			return rawLlamaConfig{}, fmt.Errorf("%s config requires text_config", wrap.ModelType)
+		}
+
+		var raw rawLlamaConfig
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return rawLlamaConfig{}, fmt.Errorf("parse %s text_config: %w", wrap.ModelType, err)
+		}
+		wantInner := wrap.ModelType + "_text"
+		if raw.ModelType != "" && raw.ModelType != wantInner {
+			return rawLlamaConfig{}, fmt.Errorf("%s text_config.model_type = %q, want %q", wrap.ModelType, raw.ModelType, wantInner)
+		}
+		raw.ModelType = wrap.ModelType
+
+		// Merge wrapper and inner tie_word_embeddings matching HF's config classes:
+		// glm_ocr and qwen2_5_vl forward an inner true value when the wrapper leaves
+		// it false/unset; qwen3_vl uses the wrapper value when explicitly set.
+		if wrap.ModelType == "qwen3_vl" {
+			if wrap.TieWordEmbeddings != nil {
+				raw.TieWordEmbeddings = wrap.TieWordEmbeddings
+			}
+		} else {
+			tied := (wrap.TieWordEmbeddings != nil && *wrap.TieWordEmbeddings) ||
+				(raw.TieWordEmbeddings != nil && *raw.TieWordEmbeddings)
+			raw.TieWordEmbeddings = &tied
+		}
+		return raw, nil
+
+	case "glm_ocr_text", "qwen2_5_vl_text", "qwen3_vl_text":
+		var raw rawLlamaConfig
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return rawLlamaConfig{}, fmt.Errorf("parse config JSON: %w", err)
+		}
+		raw.ModelType = strings.TrimSuffix(raw.ModelType, "_text")
+		return raw, nil
+
+	default:
+		var raw rawLlamaConfig
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return rawLlamaConfig{}, fmt.Errorf("parse config JSON: %w", err)
+		}
+		return raw, nil
+	}
+}
+
+// mropeLayoutFor returns the fixed M-RoPE layout for multimodal decoder families,
+// or MRoPENone for 1D-RoPE families.
+func mropeLayoutFor(modelType string) MRoPELayout {
+	switch modelType {
+	case "qwen2_5_vl":
+		return MRoPEChunked
+	case "qwen3_vl":
+		return MRoPEInterleaved
+	case "glm_ocr":
+		return MRoPEPairwise
+	default:
+		return MRoPENone
+	}
+}
+
+// resolveMRoPE validates and resolves M-RoPE section sizes and layout for a RoPE
+// block, rejecting M-RoPE fields on 1D-RoPE families and mismatched flags on
+// M-RoPE families.
+func resolveMRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, rotaryDim int) (MRoPELayout, [3]int, error) {
+	layout := mropeLayoutFor(modelType)
+
+	var pSec, lSec []int
+	if primary != nil {
+		pSec = primary.MRoPESection
+	}
+	if legacy != nil {
+		lSec = legacy.MRoPESection
+	}
+
+	var pInter, lInter *bool
+	if primary != nil {
+		pInter = primary.MRoPEInterleaved
+	}
+	if legacy != nil {
+		lInter = legacy.MRoPEInterleaved
+	}
+
+	if layout == MRoPENone {
+		if len(pSec) > 0 {
+			return MRoPENone, [3]int{}, fmt.Errorf("%s.mrope_section is not implemented for %q", primaryField, modelType)
+		}
+		if len(lSec) > 0 {
+			return MRoPENone, [3]int{}, fmt.Errorf("rope_scaling.mrope_section is not implemented for %q", modelType)
+		}
+		if pInter != nil {
+			return MRoPENone, [3]int{}, fmt.Errorf("%s.mrope_interleaved is not implemented for %q", primaryField, modelType)
+		}
+		if lInter != nil {
+			return MRoPENone, [3]int{}, fmt.Errorf("rope_scaling.mrope_interleaved is not implemented for %q", modelType)
+		}
+		return MRoPENone, [3]int{}, nil
+	}
+
+	if pInter != nil && lInter != nil && *pInter != *lInter {
+		return MRoPENone, [3]int{}, fmt.Errorf("conflicting mrope_interleaved (%v vs %v)", *pInter, *lInter)
+	}
+	inter := pInter
+	if inter == nil {
+		inter = lInter
+	}
+	if inter != nil {
+		if layout == MRoPEInterleaved && !*inter {
+			return MRoPENone, [3]int{}, fmt.Errorf("mrope_interleaved=false is not implemented for %q", modelType)
+		}
+		if layout != MRoPEInterleaved && *inter {
+			return MRoPENone, [3]int{}, fmt.Errorf("mrope_interleaved=true is not implemented for %q", modelType)
+		}
+	}
+
+	if len(pSec) > 0 && len(lSec) > 0 && !slices.Equal(pSec, lSec) {
+		return MRoPENone, [3]int{}, fmt.Errorf("conflicting mrope_section (%v vs %v)", pSec, lSec)
+	}
+	sec := pSec
+	if len(sec) == 0 {
+		sec = lSec
+	}
+	if len(sec) == 0 {
+		switch modelType {
+		case "qwen3_vl":
+			sec = []int{24, 20, 20}
+		case "glm_ocr":
+			sec = []int{8, 12, 12}
+		default:
+			return MRoPENone, [3]int{}, fmt.Errorf("%s requires mrope_section for %q", primaryField, modelType)
+		}
+	}
+	if len(sec) != 3 {
+		return MRoPENone, [3]int{}, fmt.Errorf("mrope_section must have 3 entries (T, H, W), got %v", sec)
+	}
+	half := rotaryDim / 2
+	sum := 0
+	for i, n := range sec {
+		if n < 0 {
+			return MRoPENone, [3]int{}, fmt.Errorf("mrope_section[%d] must be non-negative, got %d", i, n)
+		}
+		sum += n
+	}
+	if sum != half {
+		return MRoPENone, [3]int{}, fmt.Errorf("mrope_section %v sums to %d, want rotary_dim/2 = %d", sec, sum, half)
+	}
+	return layout, [3]int{sec[0], sec[1], sec[2]}, nil
+}

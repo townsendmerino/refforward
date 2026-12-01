@@ -40,7 +40,7 @@ func parseRopeParameters(modelType string, rawJSON json.RawMessage) (flat *rawRo
 		return &rc, nil, nil, nil
 	}
 
-	if modelType != "olmo3" {
+	if modelType != "olmo3" && modelType != "spark2_5" {
 		return nil, nil, nil, fmt.Errorf("per-layer-type rope_parameters is not implemented for %q", modelType)
 	}
 
@@ -70,11 +70,12 @@ func parseRopeParameters(modelType string, rawJSON json.RawMessage) (flat *rawRo
 	return nil, byLayer, topTruncate, nil
 }
 
-// resolveOlmo3RoPE resolves Olmo 3's separate RoPE configurations for
-// full_attention and sliding_attention layers.
-func resolveOlmo3RoPE(raw *rawLlamaConfig, flat *rawRopeCfg, byLayer map[string]*rawRopeCfg, topTruncate *bool) (map[string]RoPE, error) {
+// resolvePerLayerRoPE resolves separate RoPE configurations for full_attention
+// and sliding_attention layers on families that carry per-layer-type
+// rope_parameters (olmo3, spark2_5).
+func resolvePerLayerRoPE(raw *rawLlamaConfig, flat *rawRopeCfg, byLayer map[string]*rawRopeCfg, topTruncate *bool, headDim int) (map[string]RoPE, error) {
 	if (flat != nil || byLayer != nil) && raw.RopeScaling != nil {
-		return nil, fmt.Errorf("olmo3 config sets both rope_parameters and rope_scaling")
+		return nil, fmt.Errorf("%s config sets both rope_parameters and rope_scaling", raw.ModelType)
 	}
 	fullRaw := byLayer["full_attention"]
 	slidingRaw := byLayer["sliding_attention"]
@@ -85,12 +86,19 @@ func resolveOlmo3RoPE(raw *rawLlamaConfig, flat *rawRopeCfg, byLayer map[string]
 			fullRaw = flat
 		}
 	}
+	if slidingRaw == nil && raw.ModelType == "spark2_5" {
+		if raw.RopeScaling != nil {
+			slidingRaw = raw.RopeScaling
+		} else if flat != nil {
+			slidingRaw = flat
+		}
+	}
 
-	fullRoPE, _, _, err := buildRoPE(raw.ModelType, "rope_parameters.full_attention", fullRaw, nil, raw.RopeTheta, raw.MaxPositionEmbeddings, topTruncate)
+	fullRoPE, _, _, err := buildRoPE(raw.ModelType, "rope_parameters.full_attention", fullRaw, nil, raw.RopeTheta, raw.PartialRotaryFactor, headDim, raw.MaxPositionEmbeddings, topTruncate)
 	if err != nil {
 		return nil, err
 	}
-	slidingRoPE, _, _, err := buildRoPE(raw.ModelType, "rope_parameters.sliding_attention", slidingRaw, nil, raw.RopeTheta, raw.MaxPositionEmbeddings, topTruncate)
+	slidingRoPE, _, _, err := buildRoPE(raw.ModelType, "rope_parameters.sliding_attention", slidingRaw, nil, raw.RopeTheta, raw.PartialRotaryFactor, headDim, raw.MaxPositionEmbeddings, topTruncate)
 	if err != nil {
 		return nil, err
 	}
@@ -102,8 +110,11 @@ func resolveOlmo3RoPE(raw *rawLlamaConfig, flat *rawRopeCfg, byLayer map[string]
 
 // resolveUniformRoPE resolves the shared RoPE config (and Ministral 3's optional
 // query scaling) for families whose RoPE layers all share one parameter set.
-func resolveUniformRoPE(raw *rawLlamaConfig, flatParams *rawRopeCfg) (RoPE, float64, int, error) {
+func resolveUniformRoPE(raw *rawLlamaConfig, flatParams *rawRopeCfg, headDim int) (RoPE, float64, int, error) {
 	if raw.ModelType == "ministral3" && flatParams == nil && raw.RopeScaling == nil {
+		if raw.PartialRotaryFactor != nil && *raw.PartialRotaryFactor != 1.0 {
+			return RoPE{}, 0, 0, fmt.Errorf("partial_rotary_factor=%g is not implemented for %q", *raw.PartialRotaryFactor, raw.ModelType)
+		}
 		// HF's Ministral3Config.__post_init__ populates these defaults when
 		// rope_parameters is omitted.
 		theta := defaultRopeTheta("ministral3")
@@ -116,6 +127,7 @@ func resolveUniformRoPE(raw *rawLlamaConfig, flatParams *rawRopeCfg) (RoPE, floa
 		r := RoPE{
 			Type:         "yarn",
 			Theta:        theta,
+			RotaryDim:    headDim,
 			Factor:       16.0,
 			OrigMaxPos:   16384,
 			BetaFast:     32.0,
@@ -126,13 +138,13 @@ func resolveUniformRoPE(raw *rawLlamaConfig, flatParams *rawRopeCfg) (RoPE, floa
 		}
 		return r, 0.1, 16384, nil
 	}
-	return buildRoPE(raw.ModelType, "rope_parameters", flatParams, raw.RopeScaling, raw.RopeTheta, raw.MaxPositionEmbeddings, nil)
+	return buildRoPE(raw.ModelType, "rope_parameters", flatParams, raw.RopeScaling, raw.RopeTheta, raw.PartialRotaryFactor, headDim, raw.MaxPositionEmbeddings, nil)
 }
 
 // buildRoPE validates and merges a primary rope_parameters object and an optional
 // legacy rope_scaling object into a resolved RoPE config. Values that disagree
 // between sources are an error rather than a silent choice.
-func buildRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, topTheta *float64, maxPos int, topTruncate *bool) (RoPE, float64, int, error) {
+func buildRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, topTheta, topPartial *float64, headDim, maxPos int, topTruncate *bool) (RoPE, float64, int, error) {
 	if err := checkRopeFields(primaryField, modelType, primary); err != nil {
 		return RoPE{}, 0, 0, err
 	}
@@ -140,14 +152,24 @@ func buildRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, topT
 		return RoPE{}, 0, 0, err
 	}
 
-	kindPrimary := ropeKindOf(primary)
-	kindLegacy := ropeKindOf(legacy)
+	kindPrimary := normalizeRopeKind(modelType, ropeKindOf(primary))
+	kindLegacy := normalizeRopeKind(modelType, ropeKindOf(legacy))
 	if kindPrimary != "" && kindLegacy != "" && kindPrimary != kindLegacy {
 		return RoPE{}, 0, 0, fmt.Errorf("conflicting rope_scaling kind %q and %s kind %q", kindLegacy, primaryField, kindPrimary)
 	}
 	kind := cmp.Or(kindPrimary, kindLegacy, "default")
 
 	theta, err := resolveTheta(modelType, primaryField, primary, legacy, topTheta)
+	if err != nil {
+		return RoPE{}, 0, 0, err
+	}
+
+	rotaryDim, err := resolveRotaryDim(modelType, primaryField, primary, legacy, topPartial, headDim)
+	if err != nil {
+		return RoPE{}, 0, 0, err
+	}
+
+	mropeLayout, mropeSection, err := resolveMRoPE(modelType, primaryField, primary, legacy, rotaryDim)
 	if err != nil {
 		return RoPE{}, 0, 0, err
 	}
@@ -173,7 +195,13 @@ func buildRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, topT
 
 	switch kind {
 	case "default":
-		return RoPE{Type: "default", Theta: theta}, queryBeta, queryOrigPos, nil
+		return RoPE{
+			Type:         "default",
+			Theta:        theta,
+			RotaryDim:    rotaryDim,
+			MRoPELayout:  mropeLayout,
+			MRoPESection: mropeSection,
+		}, queryBeta, queryOrigPos, nil
 
 	case "dynamic":
 		if maxPos <= 0 {
@@ -182,13 +210,23 @@ func buildRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, topT
 		if src == nil || src.Factor == nil || math.IsNaN(*src.Factor) || math.IsInf(*src.Factor, 0) || *src.Factor <= 0 {
 			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q requires positive factor", srcField, kind)
 		}
-		return RoPE{Type: "dynamic", Theta: theta, Factor: *src.Factor}, queryBeta, queryOrigPos, nil
+		return RoPE{
+			Type:         "dynamic",
+			Theta:        theta,
+			RotaryDim:    rotaryDim,
+			MRoPELayout:  mropeLayout,
+			MRoPESection: mropeSection,
+			Factor:       *src.Factor,
+		}, queryBeta, queryOrigPos, nil
 
 	case "yarn":
 		r, err := buildYaRN(srcField, src, theta, maxPos, topTruncate)
 		if err != nil {
 			return RoPE{}, 0, 0, err
 		}
+		r.RotaryDim = rotaryDim
+		r.MRoPELayout = mropeLayout
+		r.MRoPESection = mropeSection
 		return r, queryBeta, r.OrigMaxPos, nil
 
 	default:
@@ -203,12 +241,19 @@ func ropeKindOf(rc *rawRopeCfg) string {
 	return cmp.Or(rc.RopeType, rc.Type)
 }
 
+// normalizeRopeKind maps HF's legacy type="mrope" onto "default" for M-RoPE
+// families (matching Qwen2_5_VLTextConfig.convert_rope_params_to_dict), while
+// leaving "mrope" untouched on 1D-RoPE families so buildRoPE rejects it by name.
+func normalizeRopeKind(modelType, kind string) string {
+	if kind == "mrope" && mropeLayoutFor(modelType) != MRoPENone {
+		return "default"
+	}
+	return kind
+}
+
 func checkRopeFields(field, modelType string, rc *rawRopeCfg) error {
 	if rc == nil {
 		return nil
-	}
-	if rc.PartialRotaryFactor != nil && *rc.PartialRotaryFactor != 1.0 {
-		return fmt.Errorf("%s.partial_rotary_factor=%g is not implemented", field, *rc.PartialRotaryFactor)
 	}
 	if len(rc.ShortFactor) > 0 || len(rc.LongFactor) > 0 {
 		return fmt.Errorf("%s longrope short_factor/long_factor is not implemented", field)
@@ -223,6 +268,52 @@ func checkRopeFields(field, modelType string, rc *rawRopeCfg) error {
 		}
 	}
 	return nil
+}
+
+// resolveRotaryDim resolves partial_rotary_factor into the leading number of
+// head_dim channels rotated by RoPE. Only families whose HF modeling code
+// implements partial rotary (spark2_5, glm_ocr) allow a factor below 1.0.
+func resolveRotaryDim(modelType, primaryField string, primary, legacy *rawRopeCfg, topPartial *float64, headDim int) (int, error) {
+	factor := 1.0
+	has := false
+	set := func(src string, f *float64) error {
+		if f == nil {
+			return nil
+		}
+		if has && *f != factor {
+			return fmt.Errorf("conflicting partial_rotary_factor (%g and %s=%g)", factor, src, *f)
+		}
+		factor = *f
+		has = true
+		return nil
+	}
+	if err := set("partial_rotary_factor", topPartial); err != nil {
+		return 0, err
+	}
+	if primary != nil {
+		if err := set(primaryField+".partial_rotary_factor", primary.PartialRotaryFactor); err != nil {
+			return 0, err
+		}
+	}
+	if legacy != nil {
+		if err := set("rope_scaling.partial_rotary_factor", legacy.PartialRotaryFactor); err != nil {
+			return 0, err
+		}
+	}
+	if !has || factor == 1.0 {
+		return headDim, nil
+	}
+	if modelType != "spark2_5" && modelType != "glm_ocr" {
+		return 0, fmt.Errorf("partial_rotary_factor=%g is not implemented for %q", factor, modelType)
+	}
+	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 || factor > 1.0 {
+		return 0, fmt.Errorf("partial_rotary_factor must be in (0, 1], got %g", factor)
+	}
+	rotaryDim := int(float64(headDim) * factor)
+	if rotaryDim <= 0 || rotaryDim%2 != 0 || rotaryDim > headDim {
+		return 0, fmt.Errorf("partial_rotary_factor=%g with head_dim=%d yields invalid rotary_dim=%d (must be positive even <= head_dim)", factor, headDim, rotaryDim)
+	}
+	return rotaryDim, nil
 }
 
 func resolveTheta(modelType, primaryField string, primary, legacy *rawRopeCfg, topTheta *float64) (float64, error) {
@@ -262,81 +353,4 @@ func resolveLlama4ScalingBeta(primary, legacy *rawRopeCfg) (float64, error) {
 		beta = *legacy.Llama4ScalingBeta
 	}
 	return beta, nil
-}
-
-func buildYaRN(field string, rc *rawRopeCfg, theta float64, maxPos int, topTruncate *bool) (RoPE, error) {
-	if rc == nil || rc.OriginalMaxPositionEmbeddings == nil || *rc.OriginalMaxPositionEmbeddings <= 0 {
-		return RoPE{}, fmt.Errorf("%s kind \"yarn\" requires positive original_max_position_embeddings", field)
-	}
-	origMaxPos := *rc.OriginalMaxPositionEmbeddings
-
-	var factor float64
-	if rc.Factor != nil {
-		factor = *rc.Factor
-	} else if maxPos > 0 {
-		factor = float64(maxPos) / float64(origMaxPos)
-	} else {
-		return RoPE{}, fmt.Errorf("%s kind \"yarn\" requires positive factor or max_position_embeddings", field)
-	}
-	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 {
-		return RoPE{}, fmt.Errorf("%s.factor must be positive, got %g", field, factor)
-	}
-
-	// HF's _compute_yarn_parameters treats missing or 0 beta_fast/beta_slow as 32/1.
-	betaFast := 32.0
-	if rc.BetaFast != nil && *rc.BetaFast != 0 {
-		betaFast = *rc.BetaFast
-	}
-	if math.IsNaN(betaFast) || math.IsInf(betaFast, 0) || betaFast <= 0 {
-		return RoPE{}, fmt.Errorf("%s.beta_fast must be positive, got %g", field, betaFast)
-	}
-	betaSlow := 1.0
-	if rc.BetaSlow != nil && *rc.BetaSlow != 0 {
-		betaSlow = *rc.BetaSlow
-	}
-	if math.IsNaN(betaSlow) || math.IsInf(betaSlow, 0) || betaSlow <= 0 {
-		return RoPE{}, fmt.Errorf("%s.beta_slow must be positive, got %g", field, betaSlow)
-	}
-
-	var attnFactor float64
-	if rc.AttentionFactor != nil {
-		attnFactor = *rc.AttentionFactor
-		if math.IsNaN(attnFactor) || math.IsInf(attnFactor, 0) || attnFactor <= 0 {
-			return RoPE{}, fmt.Errorf("%s.attention_factor must be positive, got %g", field, attnFactor)
-		}
-	}
-	var mscale float64
-	if rc.MScale != nil {
-		mscale = *rc.MScale
-		if math.IsNaN(mscale) || math.IsInf(mscale, 0) || mscale < 0 {
-			return RoPE{}, fmt.Errorf("%s.mscale must be finite and non-negative, got %g", field, mscale)
-		}
-	}
-	var mscaleAllDim float64
-	if rc.MScaleAllDim != nil {
-		mscaleAllDim = *rc.MScaleAllDim
-		if math.IsNaN(mscaleAllDim) || math.IsInf(mscaleAllDim, 0) || mscaleAllDim < 0 {
-			return RoPE{}, fmt.Errorf("%s.mscale_all_dim must be finite and non-negative, got %g", field, mscaleAllDim)
-		}
-	}
-
-	truncate := true
-	if rc.Truncate != nil {
-		truncate = *rc.Truncate
-	} else if topTruncate != nil {
-		truncate = *topTruncate
-	}
-
-	return RoPE{
-		Type:            "yarn",
-		Theta:           theta,
-		Factor:          factor,
-		OrigMaxPos:      origMaxPos,
-		BetaFast:        betaFast,
-		BetaSlow:        betaSlow,
-		AttentionFactor: attnFactor,
-		MScale:          mscale,
-		MScaleAllDim:    mscaleAllDim,
-		Truncate:        truncate,
-	}, nil
 }

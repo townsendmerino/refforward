@@ -1,0 +1,195 @@
+// Rotary position embeddings: standard 1D RoPE, YaRN frequency blending, partial
+// rotary prefixes, and three-stream M-RoPE (chunked, interleaved, and pairwise).
+
+package forward
+
+import (
+	"math"
+
+	"github.com/townsendmerino/refforward/config"
+)
+
+// ropeInvFreq returns RoPE's per-pair rotation rates, theta^(-2i/rotaryDim) for
+// i in [0, rotaryDim/2): pair 0 turns one radian per position, later pairs ever
+// slower. For partial RoPE (rotaryDim < headDim), the denominator is rotaryDim,
+// matching HF's compute_default_rope_parameters and Spark 2.5's compute_rope_cos_sin.
+func ropeInvFreq(rotaryDim int, theta float64) []float64 {
+	half := rotaryDim / 2
+	inv := make([]float64, half)
+	for i := range half {
+		inv[i] = 1.0 / math.Pow(theta, float64(2*i)/float64(rotaryDim))
+	}
+	return inv
+}
+
+// yarnMScale computes YaRN's temperature factor, 0.1*mscale*ln(scale) + 1.0
+// (or 1.0 when scale <= 1), from Peng et al. (2023) as implemented in Hugging
+// Face's modeling_rope_utils._compute_yarn_parameters.
+func yarnMScale(scale, mscale float64) float64 {
+	if scale <= 1 {
+		return 1.0
+	}
+	return 0.1*mscale*math.Log(scale) + 1.0
+}
+
+// yarnAttentionFactor returns the cos/sin amplitude multiplier for YaRN RoPE.
+// An explicit attention_factor in config wins; otherwise, when both mscale and
+// mscale_all_dim are non-zero (Ministral 3), HF uses the ratio
+// get_mscale(factor, mscale) / get_mscale(factor, mscale_all_dim); otherwise it
+// falls back to get_mscale(factor, 1).
+func yarnAttentionFactor(r config.RoPE) float64 {
+	if r.AttentionFactor > 0 {
+		return r.AttentionFactor
+	}
+	if r.MScale != 0 && r.MScaleAllDim != 0 {
+		return yarnMScale(r.Factor, r.MScale) / yarnMScale(r.Factor, r.MScaleAllDim)
+	}
+	return yarnMScale(r.Factor, 1.0)
+}
+
+// yarnInvFreq returns YaRN's blended per-pair inverse frequencies and cos/sin
+// attention factor, matching Hugging Face's _compute_yarn_parameters.
+//
+// Each dimension pair completes OrigMaxPos / (2*pi*theta^(2i/rotaryDim)) full
+// rotations across the pretrained context. High-frequency pairs above BetaFast
+// rotations keep their original extrapolation frequencies (1 / base^(2i/d));
+// low-frequency pairs below BetaSlow rotations are linearly interpolated
+// (divided by Factor); intermediate pairs ramp linearly between the two.
+func yarnInvFreq(rotaryDim int, r config.RoPE) ([]float64, float64) {
+	dim := float64(rotaryDim)
+	half := rotaryDim / 2
+	base := r.Theta
+	factor := r.Factor
+	origMaxPos := float64(r.OrigMaxPos)
+
+	// Inverse of the rotation-count formula: pair index where a frequency makes
+	// numRotations full turns over origMaxPos tokens.
+	findCorrectionDim := func(numRotations float64) float64 {
+		return (dim * math.Log(origMaxPos/(numRotations*2*math.Pi))) / (2 * math.Log(base))
+	}
+	low := findCorrectionDim(r.BetaFast)
+	high := findCorrectionDim(r.BetaSlow)
+	if r.Truncate {
+		low = math.Floor(low)
+		high = math.Ceil(high)
+	}
+	low = max(low, 0)
+	high = min(high, dim-1)
+	if low == high {
+		high += 0.001 // prevent division by zero in the ramp, matching HF
+	}
+
+	inv := make([]float64, half)
+	for i := range half {
+		posFreq := math.Pow(base, float64(2*i)/dim)
+		invExtrap := 1.0 / posFreq
+		invInterp := 1.0 / (factor * posFreq)
+		ramp := min(max((float64(i)-low)/(high-low), 0), 1)
+		extrapFactor := 1.0 - ramp
+		inv[i] = invInterp*(1.0-extrapFactor) + invExtrap*extrapFactor
+	}
+	return inv, yarnAttentionFactor(r)
+}
+
+// mropeStreamMap returns the position-stream index (0=temporal, 1=height, 2=width)
+// assigned to each rotary frequency pair i in [0, half).
+//
+//   - MRoPEChunked (Qwen2.5-VL, apply_multimodal_rotary_pos_emb) and MRoPEPairwise
+//     (GLM-OCR, GlmOcrTextRotaryEmbedding.apply_mrope): contiguous bands matching
+//     freqs.split(mrope_section, dim=-1):
+//     [0, s0)            -> stream 0 (T, highest frequencies)
+//     [s0, s0+s1)        -> stream 1 (H, middle frequencies)
+//     [s0+s1, s0+s1+s2)  -> stream 2 (W, lowest frequencies)
+//     Chunked rotates NeoX pairs (i, i+half); Pairwise rotates adjacent pairs (2i, 2i+1).
+//
+//   - MRoPEInterleaved (Qwen3-VL, Qwen3VLTextRotaryEmbedding.apply_interleaved_mrope):
+//     reorganizes the bands into [T, H, W, T, H, W, ..., T, T] so all three streams
+//     span the frequency spectrum. Starting from all stream 0 (T), it overwrites
+//     slice(1, 3*s1, 3) with stream 1 (H) and slice(2, 3*s2, 3) with stream 2 (W),
+//     leaving every other index (k%3==0 and any tail past 3*s1 / 3*s2) on stream 0 (T).
+func mropeStreamMap(layout config.MRoPELayout, section [3]int, half int) []int {
+	if layout == config.MRoPENone {
+		return nil
+	}
+	streams := make([]int, half)
+	switch layout {
+	case config.MRoPEChunked, config.MRoPEPairwise:
+		s0, s1 := section[0], section[1]
+		for i := range half {
+			switch {
+			case i < s0:
+				streams[i] = 0
+			case i < s0+s1:
+				streams[i] = 1
+			default:
+				streams[i] = 2
+			}
+		}
+	case config.MRoPEInterleaved:
+		// All indices start at 0 (T); overwrite H at 1,4,7,... and W at 2,5,8,...
+		for k := 1; k < section[1]*3 && k < half; k += 3 {
+			streams[k] = 1
+		}
+		for k := 2; k < section[2]*3 && k < half; k += 3 {
+			streams[k] = 2
+		}
+	}
+	return streams
+}
+
+// applyRoPE1D rotates the leading 2*len(invFreq) channels of each head in place
+// by scalar position pos using NeoX half-split pairing (i, i+half). Trailing
+// channels beyond 2*len(invFreq) pass through untouched (partial RoPE).
+func applyRoPE1D(vec []float64, nHeads, headDim, pos int, invFreq []float64, attnFactor float64) {
+	half := len(invFreq)
+	p := float64(pos)
+	for h := range nHeads {
+		head := vec[h*headDim : (h+1)*headDim]
+		for i := range half {
+			angle := p * invFreq[i]
+			c, s := math.Cos(angle)*attnFactor, math.Sin(angle)*attnFactor
+			x1 := head[i]
+			x2 := head[i+half]
+			head[i] = x1*c - x2*s
+			head[i+half] = x2*c + x1*s
+		}
+	}
+}
+
+// applyRoPE rotates the leading 2*len(invFreq) channels of each head in place
+// using the 3-stream position pos (temporal, height, width), scaling cos and sin
+// by attnFactor (1.0 except YaRN). Trailing channels beyond 2*len(invFreq) are
+// left untouched (partial RoPE, e.g. Spark 2.5 full_attention layers).
+//
+// For 1D RoPE (layout == MRoPENone), every pair uses pos[0]. For M-RoPE,
+// frequency pair i uses pos[streams[i]] (see mropeStreamMap).
+//
+// Channel pairing depends on layout:
+//   - MRoPEPairwise (GLM-OCR, rotate_half_llm): adjacent elements (2i, 2i+1).
+//   - All other layouts (NeoX rotate_half): half-split elements (i, i+half) within
+//     the rotary prefix head[:2*half].
+func applyRoPE(vec []float64, nHeads, headDim int, pos [3]int, invFreq []float64, attnFactor float64, layout config.MRoPELayout, streams []int) {
+	if layout == config.MRoPENone {
+		applyRoPE1D(vec, nHeads, headDim, pos[0], invFreq, attnFactor)
+		return
+	}
+	half := len(invFreq)
+	for h := range nHeads {
+		head := vec[h*headDim : (h+1)*headDim]
+		for i := range half {
+			angle := float64(pos[streams[i]]) * invFreq[i]
+			c, s := math.Cos(angle)*attnFactor, math.Sin(angle)*attnFactor
+			if layout == config.MRoPEPairwise {
+				x1 := head[2*i]
+				x2 := head[2*i+1]
+				head[2*i] = x1*c - x2*s
+				head[2*i+1] = x2*c + x1*s
+			} else {
+				x1 := head[i]
+				x2 := head[i+half]
+				head[i] = x1*c - x2*s
+				head[i+half] = x2*c + x1*s
+			}
+		}
+	}
+}

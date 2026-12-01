@@ -9,10 +9,7 @@ import (
 
 // resolveLayers builds the per-layer sliding window, NoPE, and RoPE settings,
 // along with Ministral 3's query-scaling parameters.
-func resolveLayers(raw *rawLlamaConfig) ([]LayerConfig, RoPE, float64, int, error) {
-	if raw.PartialRotaryFactor != nil && *raw.PartialRotaryFactor != 1.0 {
-		return nil, RoPE{}, 0, 0, fmt.Errorf("partial_rotary_factor=%g is not implemented", *raw.PartialRotaryFactor)
-	}
+func resolveLayers(raw *rawLlamaConfig, headDim int) ([]LayerConfig, RoPE, float64, int, error) {
 	if raw.SlidingWindow != nil && *raw.SlidingWindow <= 0 {
 		return nil, RoPE{}, 0, 0, fmt.Errorf("sliding_window must be positive, got %d", *raw.SlidingWindow)
 	}
@@ -32,12 +29,12 @@ func resolveLayers(raw *rawLlamaConfig) ([]LayerConfig, RoPE, float64, int, erro
 	}
 
 	layers := make([]LayerConfig, raw.NumHiddenLayers)
-	if raw.ModelType == "olmo3" {
-		// Olmo 3 assigns RoPE per layer type: transformers 5.x stores nested
-		// rope_parameters.{full_attention, sliding_attention}, while older configs
-		// put YaRN in top-level rope_scaling (which HF applies to full_attention only,
-		// keeping sliding_attention on default RoPE).
-		ropeByType, err := resolveOlmo3RoPE(raw, flatParams, byLayerParams, topTruncate)
+	if raw.ModelType == "olmo3" || raw.ModelType == "spark2_5" {
+		// Olmo 3 and Spark 2.5 assign RoPE per layer type (full_attention vs
+		// sliding_attention). On Olmo 3, legacy top-level rope_scaling applies
+		// to full_attention only; on Spark 2.5, rope_parameters specifies
+		// per-layer-type theta and partial_rotary_factor.
+		ropeByType, err := resolvePerLayerRoPE(raw, flatParams, byLayerParams, topTruncate, headDim)
 		if err != nil {
 			return nil, RoPE{}, 0, 0, err
 		}
@@ -55,7 +52,7 @@ func resolveLayers(raw *rawLlamaConfig) ([]LayerConfig, RoPE, float64, int, erro
 		return layers, summary, 0, 0, nil
 	}
 
-	rope, queryBeta, queryOrigPos, err := resolveUniformRoPE(raw, flatParams)
+	rope, queryBeta, queryOrigPos, err := resolveUniformRoPE(raw, flatParams, headDim)
 	if err != nil {
 		return nil, RoPE{}, 0, 0, err
 	}
@@ -123,7 +120,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 	n := raw.NumHiddenLayers
 	if len(raw.LayerTypes) > 0 {
 		switch raw.ModelType {
-		case "olmo3", "smollm3", "qwen3":
+		case "olmo3", "smollm3", "qwen3", "spark2_5", "qwen2_5_vl":
 		default:
 			return nil, nil, fmt.Errorf("layer_types is not implemented for %q", raw.ModelType)
 		}
@@ -204,12 +201,15 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 			}
 		}
 
-	case "qwen3":
+	case "qwen3", "qwen2_5_vl":
 		useSW := raw.UseSlidingWindow != nil && *raw.UseSlidingWindow
 		if len(raw.LayerTypes) > 0 {
 			copy(layerTypes, raw.LayerTypes)
 		} else {
 			maxWL := 28
+			if raw.ModelType == "qwen2_5_vl" {
+				maxWL = 80
+			}
 			if raw.MaxWindowLayers != nil {
 				maxWL = *raw.MaxWindowLayers
 			}
@@ -224,9 +224,30 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		for i, lt := range layerTypes {
 			if lt == "sliding_attention" {
 				if !useSW || raw.SlidingWindow == nil {
-					return nil, nil, fmt.Errorf("qwen3 layer %d is sliding_attention but use_sliding_window/sliding_window is not enabled", i)
+					return nil, nil, fmt.Errorf("%s layer %d is sliding_attention but use_sliding_window/sliding_window is not enabled", raw.ModelType, i)
 				}
 				windows[i] = *raw.SlidingWindow
+			}
+		}
+
+	case "spark2_5":
+		if len(raw.LayerTypes) > 0 {
+			copy(layerTypes, raw.LayerTypes)
+		} else {
+			for i := range n {
+				layerTypes[i] = "full_attention"
+			}
+		}
+		sw := 0
+		if raw.SlidingWindow != nil {
+			sw = *raw.SlidingWindow
+		}
+		for i, lt := range layerTypes {
+			if lt == "sliding_attention" {
+				if sw <= 0 {
+					return nil, nil, fmt.Errorf("spark2_5 layer %d is sliding_attention but sliding_window is not set", i)
+				}
+				windows[i] = sw
 			}
 		}
 

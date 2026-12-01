@@ -134,110 +134,6 @@ func linearBatchParallel(xs [][]float64, w weightMatrix, bias []float64, outDim,
 	return ys
 }
 
-// ropeInvFreq returns RoPE's per-pair rotation rates, theta^(-2i/headDim) for
-// i in [0, headDim/2): pair 0 turns one radian per position, later pairs ever slower.
-func ropeInvFreq(headDim int, theta float64) []float64 {
-	half := headDim / 2
-	inv := make([]float64, half)
-	for i := range half {
-		inv[i] = 1.0 / math.Pow(theta, float64(2*i)/float64(headDim))
-	}
-	return inv
-}
-
-// yarnMScale computes YaRN's temperature factor, 0.1*mscale*ln(scale) + 1.0
-// (or 1.0 when scale <= 1), from Peng et al. (2023) as implemented in Hugging
-// Face's modeling_rope_utils._compute_yarn_parameters.
-func yarnMScale(scale, mscale float64) float64 {
-	if scale <= 1 {
-		return 1.0
-	}
-	return 0.1*mscale*math.Log(scale) + 1.0
-}
-
-// yarnAttentionFactor returns the cos/sin amplitude multiplier for YaRN RoPE.
-// An explicit attention_factor in config wins; otherwise, when both mscale and
-// mscale_all_dim are non-zero (Ministral 3), HF uses the ratio
-// get_mscale(factor, mscale) / get_mscale(factor, mscale_all_dim); otherwise it
-// falls back to get_mscale(factor, 1).
-func yarnAttentionFactor(r config.RoPE) float64 {
-	if r.AttentionFactor > 0 {
-		return r.AttentionFactor
-	}
-	if r.MScale != 0 && r.MScaleAllDim != 0 {
-		return yarnMScale(r.Factor, r.MScale) / yarnMScale(r.Factor, r.MScaleAllDim)
-	}
-	return yarnMScale(r.Factor, 1.0)
-}
-
-// yarnInvFreq returns YaRN's blended per-pair inverse frequencies and cos/sin
-// attention factor, matching Hugging Face's _compute_yarn_parameters.
-//
-// Each dimension pair completes OrigMaxPos / (2*pi*theta^(2i/headDim)) full
-// rotations across the pretrained context. High-frequency pairs above BetaFast
-// rotations keep their original extrapolation frequencies (1 / base^(2i/d));
-// low-frequency pairs below BetaSlow rotations are linearly interpolated
-// (divided by Factor); intermediate pairs ramp linearly between the two.
-func yarnInvFreq(headDim int, r config.RoPE) ([]float64, float64) {
-	dim := float64(headDim)
-	half := headDim / 2
-	base := r.Theta
-	factor := r.Factor
-	origMaxPos := float64(r.OrigMaxPos)
-
-	// Inverse of the rotation-count formula: pair index where a frequency makes
-	// numRotations full turns over origMaxPos tokens.
-	findCorrectionDim := func(numRotations float64) float64 {
-		return (dim * math.Log(origMaxPos/(numRotations*2*math.Pi))) / (2 * math.Log(base))
-	}
-	low := findCorrectionDim(r.BetaFast)
-	high := findCorrectionDim(r.BetaSlow)
-	if r.Truncate {
-		low = math.Floor(low)
-		high = math.Ceil(high)
-	}
-	low = max(low, 0)
-	high = min(high, dim-1)
-	if low == high {
-		high += 0.001 // prevent division by zero in the ramp, matching HF
-	}
-
-	inv := make([]float64, half)
-	for i := range half {
-		posFreq := math.Pow(base, float64(2*i)/dim)
-		invExtrap := 1.0 / posFreq
-		invInterp := 1.0 / (factor * posFreq)
-		ramp := min(max((float64(i)-low)/(high-low), 0), 1)
-		extrapFactor := 1.0 - ramp
-		inv[i] = invInterp*(1.0-extrapFactor) + invExtrap*extrapFactor
-	}
-	return inv, yarnAttentionFactor(r)
-}
-
-// applyRoPE rotates each head's vector in place by its position pos, scaling
-// cos and sin by attnFactor (1.0 for standard RoPE; YaRN's temperature factor
-// scales both Q and K through cos/sin so q·k is scaled by attnFactor^2).
-//
-// Element i is paired with element i+headDim/2 (Hugging Face's rotate_half, the
-// "NeoX" layout), and the pair is rotated by the angle pos*invFreq[i]. The other
-// common layout pairs adjacent elements (2i, 2i+1); using the wrong one still gives
-// plausible output, which is why the anchors bound the absolute error.
-func applyRoPE(vec []float64, nHeads, headDim, pos int, invFreq []float64, attnFactor float64) {
-	half := headDim / 2
-	p := float64(pos)
-	for h := range nHeads {
-		head := vec[h*headDim : (h+1)*headDim]
-		for i := range half {
-			angle := p * invFreq[i]
-			c, s := math.Cos(angle)*attnFactor, math.Sin(angle)*attnFactor
-			x1 := head[i]
-			x2 := head[i+half]
-			head[i] = x1*c - x2*s
-			head[i+half] = x2*c + x1*s
-		}
-	}
-}
-
 // applyQKNorm applies RMSNorm to projected Q or K vectors before RoPE:
 //   - QKNormPerHead (Qwen3): each head of width headDim is normalized
 //     independently using the shared [headDim] weight w.
@@ -320,9 +216,38 @@ func softmaxInPlace(x []float64) {
 	}
 }
 
+// applyHeadwiseOutputGate multiplies each attention head's output vector (after
+// softmax(Q·K^T)*V and before out_proj) by a per-head scalar gate
+// sigmoid(g_proj(h))[hd], where h is the post-input_layernorm attention input
+// (Spark 2.5, modeling_spark.py Spark2_5Attention.forward).
+func applyHeadwiseOutputGate(attnOuts, h [][]float64, gateWeight weightMatrix, nHeads, headDim, hiddenSize int) {
+	gateScores := linearBatch(h, gateWeight, nil, nHeads, hiddenSize)
+	for pos := range attnOuts {
+		for hd := range nHeads {
+			g := sigmoid(gateScores[pos][hd])
+			outHead := attnOuts[pos][hd*headDim : (hd+1)*headDim]
+			for d := range headDim {
+				outHead[d] *= g
+			}
+		}
+	}
+}
+
 // silu is x * sigmoid(x), the activation in SwiGLU's gate.
 func silu(x float64) float64 {
 	return x / (1.0 + math.Exp(-x))
+}
+
+// sigmoid is 1 / (1 + exp(-x)), used for Spark 2.5's head-wise attention gate.
+func sigmoid(x float64) float64 {
+	return 1.0 / (1.0 + math.Exp(-x))
+}
+
+// gelu is the exact-erf GELU activation, 0.5 * x * (1 + erf(x / sqrt(2))),
+// matching PyTorch nn.functional.gelu(x, approximate="none") and HF's
+// ACT2FN["gelu"] (Spark 2.5 GeGLU MLP).
+func gelu(x float64) float64 {
+	return 0.5 * x * (1.0 + math.Erf(x/math.Sqrt2))
 }
 
 // Argmax returns the lowest index with the maximum value in xs.
