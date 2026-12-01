@@ -44,6 +44,28 @@ per architecture.
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.
   Delete the Python generator in the same consumer commit that switches to `refforward`.
 
+  The first cutover is Qwen2.5-0.5B in goinfer (`scripts/pin_qwen2_real.sh`, refforward
+  v0.1.0). goinfer's parity policy (`docs/parity-coverage-policy.md`, "Derived references")
+  states when a refforward golden counts as release-gate evidence: the pinned version anchors
+  the architecture against HF, at least one of that architecture's anchors is a released
+  checkpoint, and the version is pinned in the consumer's regeneration script. The consumer's
+  `method` field keeps describing how it compared; its `reference` names refforward and the
+  anchor.
+
+  Two things must be settled before the rest of the families switch:
+
+  1. **Tiny-fixture scripts do two jobs.** Most `pin_*_tiny.py` scripts build the random
+     checkpoint (`torch.manual_seed`, `save_pretrained`) as well as computing its golden.
+     refforward only does the second. Deleting such a script leaves nothing that can rebuild
+     the fixture. Either the existing fixtures are declared frozen (rebuilt only by an
+     anchor-side Python run), or refforward gains a fixture writer; a Go writer would produce
+     different random weights from PyTorch's, so its fixtures would need their own HF anchor.
+  2. **goinfer has a second golden schema.** Several families (granite, smollm3, ministral3,
+     olmo3) store `ids`, `argmax`, `top_k`, `sample` and `stats`, with full logits in a
+     separate gitignored `*_full.json`; tiny text goldens also carry a `config` block. The
+     CLI writes only the `prompt_ids`/`last_logits`/`continuation_ids` schema, so it needs a
+     second output mode before those families can switch.
+
 ## Open question: HF anchor precision (`f32` vs `bf16`)
 
 Real checkpoints are distributed in `bf16` (or `f16`), while tiny synthetic fixtures are
