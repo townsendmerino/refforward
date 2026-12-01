@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/townsendmerino/refforward/config"
 	"github.com/townsendmerino/refforward/safetensors"
 )
 
@@ -144,26 +145,152 @@ func ropeInvFreq(headDim int, theta float64) []float64 {
 	return inv
 }
 
-// applyRoPE rotates each head's vector in place by its position pos.
+// yarnMScale computes YaRN's temperature factor, 0.1*mscale*ln(scale) + 1.0
+// (or 1.0 when scale <= 1), from Peng et al. (2023) as implemented in Hugging
+// Face's modeling_rope_utils._compute_yarn_parameters.
+func yarnMScale(scale, mscale float64) float64 {
+	if scale <= 1 {
+		return 1.0
+	}
+	return 0.1*mscale*math.Log(scale) + 1.0
+}
+
+// yarnAttentionFactor returns the cos/sin amplitude multiplier for YaRN RoPE.
+// An explicit attention_factor in config wins; otherwise, when both mscale and
+// mscale_all_dim are non-zero (Ministral 3), HF uses the ratio
+// get_mscale(factor, mscale) / get_mscale(factor, mscale_all_dim); otherwise it
+// falls back to get_mscale(factor, 1).
+func yarnAttentionFactor(r config.RoPE) float64 {
+	if r.AttentionFactor > 0 {
+		return r.AttentionFactor
+	}
+	if r.MScale != 0 && r.MScaleAllDim != 0 {
+		return yarnMScale(r.Factor, r.MScale) / yarnMScale(r.Factor, r.MScaleAllDim)
+	}
+	return yarnMScale(r.Factor, 1.0)
+}
+
+// yarnInvFreq returns YaRN's blended per-pair inverse frequencies and cos/sin
+// attention factor, matching Hugging Face's _compute_yarn_parameters.
+//
+// Each dimension pair completes OrigMaxPos / (2*pi*theta^(2i/headDim)) full
+// rotations across the pretrained context. High-frequency pairs above BetaFast
+// rotations keep their original extrapolation frequencies (1 / base^(2i/d));
+// low-frequency pairs below BetaSlow rotations are linearly interpolated
+// (divided by Factor); intermediate pairs ramp linearly between the two.
+func yarnInvFreq(headDim int, r config.RoPE) ([]float64, float64) {
+	dim := float64(headDim)
+	half := headDim / 2
+	base := r.Theta
+	factor := r.Factor
+	origMaxPos := float64(r.OrigMaxPos)
+
+	// Inverse of the rotation-count formula: pair index where a frequency makes
+	// numRotations full turns over origMaxPos tokens.
+	findCorrectionDim := func(numRotations float64) float64 {
+		return (dim * math.Log(origMaxPos/(numRotations*2*math.Pi))) / (2 * math.Log(base))
+	}
+	low := findCorrectionDim(r.BetaFast)
+	high := findCorrectionDim(r.BetaSlow)
+	if r.Truncate {
+		low = math.Floor(low)
+		high = math.Ceil(high)
+	}
+	low = max(low, 0)
+	high = min(high, dim-1)
+	if low == high {
+		high += 0.001 // prevent division by zero in the ramp, matching HF
+	}
+
+	inv := make([]float64, half)
+	for i := range half {
+		posFreq := math.Pow(base, float64(2*i)/dim)
+		invExtrap := 1.0 / posFreq
+		invInterp := 1.0 / (factor * posFreq)
+		ramp := min(max((float64(i)-low)/(high-low), 0), 1)
+		extrapFactor := 1.0 - ramp
+		inv[i] = invInterp*(1.0-extrapFactor) + invExtrap*extrapFactor
+	}
+	return inv, yarnAttentionFactor(r)
+}
+
+// applyRoPE rotates each head's vector in place by its position pos, scaling
+// cos and sin by attnFactor (1.0 for standard RoPE; YaRN's temperature factor
+// scales both Q and K through cos/sin so q·k is scaled by attnFactor^2).
 //
 // Element i is paired with element i+headDim/2 (Hugging Face's rotate_half, the
 // "NeoX" layout), and the pair is rotated by the angle pos*invFreq[i]. The other
 // common layout pairs adjacent elements (2i, 2i+1); using the wrong one still gives
 // plausible output, which is why the anchors bound the absolute error.
-func applyRoPE(vec []float64, nHeads, headDim, pos int, invFreq []float64) {
+func applyRoPE(vec []float64, nHeads, headDim, pos int, invFreq []float64, attnFactor float64) {
 	half := headDim / 2
 	p := float64(pos)
 	for h := range nHeads {
 		head := vec[h*headDim : (h+1)*headDim]
 		for i := range half {
 			angle := p * invFreq[i]
-			c, s := math.Cos(angle), math.Sin(angle)
+			c, s := math.Cos(angle)*attnFactor, math.Sin(angle)*attnFactor
 			x1 := head[i]
 			x2 := head[i+half]
 			head[i] = x1*c - x2*s
 			head[i+half] = x2*c + x1*s
 		}
 	}
+}
+
+// applyQKNorm applies RMSNorm to projected Q or K vectors before RoPE:
+//   - QKNormPerHead (Qwen3): each head of width headDim is normalized
+//     independently using the shared [headDim] weight w.
+//   - QKNormWhole (Olmo 3): the entire projected vector across all heads is
+//     normalized once using the [nHeads*headDim] weight w.
+//   - QKNormNone: leaves vecs unchanged.
+func applyQKNorm(vecs [][]float64, w []float64, kind config.QKNormKind, nHeads, headDim int, eps float64) {
+	switch kind {
+	case config.QKNormNone:
+		return
+	case config.QKNormPerHead:
+		for pos := range vecs {
+			for h := range nHeads {
+				lo := h * headDim
+				copy(vecs[pos][lo:lo+headDim], rmsNorm(vecs[pos][lo:lo+headDim], w, eps))
+			}
+		}
+	case config.QKNormWhole:
+		for pos := range vecs {
+			vecs[pos] = rmsNorm(vecs[pos], w, eps)
+		}
+	}
+}
+
+// scaleQueriesByPosition applies Ministral 3's Llama-4-style query temperature
+// scaling after RoPE: each query vector at position pos is multiplied by
+// 1 + beta*ln(1 + floor(pos/origMaxPos)), matching HF's get_llama_4_attn_scale.
+// Positions below origMaxPos receive a factor of 1.0; beta == 0 is a no-op.
+func scaleQueriesByPosition(qs [][]float64, beta float64, origMaxPos int) {
+	if beta == 0 {
+		return
+	}
+	denom := float64(origMaxPos)
+	for pos := range qs {
+		scale := 1.0 + beta*math.Log(1.0+math.Floor(float64(pos)/denom))
+		if scale == 1.0 {
+			continue
+		}
+		for i := range qs[pos] {
+			qs[pos][i] *= scale
+		}
+	}
+}
+
+// causalWindowStart returns the earliest key position visible to query position
+// pos under a causal sliding window of width window, or 0 when window == 0
+// (full causal attention). Matches HF's sliding_window_overlay:
+// kv_idx > q_idx - sliding_window, i.e. kv_idx >= max(0, pos - window + 1).
+func causalWindowStart(pos, window int) int {
+	if window <= 0 || pos < window {
+		return 0
+	}
+	return pos - window + 1
 }
 
 // dot returns the sum of a[i]*b[i], summed in index order.

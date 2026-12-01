@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/townsendmerino/refforward/config"
 	"github.com/townsendmerino/refforward/safetensors"
 )
 
@@ -181,5 +182,60 @@ func TestLinearBatchBitIdentical(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestYaRNInvFreqAndAttentionFactor(t *testing.T) {
+	t.Parallel()
+
+	// Explicit attention_factor overrides mscale/factor calculation (Olmo 3).
+	explicit := config.RoPE{
+		Type: "yarn", Theta: 500000.0, Factor: 4.0, OrigMaxPos: 8,
+		BetaFast: 32.0, BetaSlow: 1.0, AttentionFactor: 1.1, Truncate: true,
+	}
+	invExp, afExp := yarnInvFreq(8, explicit)
+	if afExp != 1.1 {
+		t.Fatalf("explicit attention_factor = %g, want 1.1", afExp)
+	}
+	if len(invExp) != 4 {
+		t.Fatalf("len(invFreq) = %d, want 4", len(invExp))
+	}
+
+	// mscale / mscale_all_dim ratio (Ministral 3).
+	ratio := config.RoPE{
+		Type: "yarn", Theta: 1000000.0, Factor: 4.0, OrigMaxPos: 8,
+		BetaFast: 32.0, BetaSlow: 1.0, MScale: 0.5, MScaleAllDim: 0.8, Truncate: true,
+	}
+	invRatio, afRatio := yarnInvFreq(8, ratio)
+	wantAF := (0.1*0.5*math.Log(4.0) + 1.0) / (0.1*0.8*math.Log(4.0) + 1.0)
+	if math.Abs(afRatio-wantAF) > 1e-12 {
+		t.Fatalf("mscale ratio attention_factor = %.12f, want %.12f", afRatio, wantAF)
+	}
+	// For headDim=8, base=1e6, origMaxPos=8, betaFast=32, betaSlow=1, truncate=true:
+	// low=0, high=1, so i=0 is unscaled extrapolation (1.0) and i=1..3 are interpolated (/4).
+	if math.Abs(invRatio[0]-1.0) > 1e-12 {
+		t.Fatalf("invRatio[0] = %.12f, want 1.0 (unscaled extrapolation)", invRatio[0])
+	}
+	wantI1 := 1.0 / (4.0 * math.Pow(1000000.0, 2.0/8.0))
+	if math.Abs(invRatio[1]-wantI1) > 1e-12 {
+		t.Fatalf("invRatio[1] = %.12e, want %.12e (interpolated)", invRatio[1], wantI1)
+	}
+
+	// Default YaRN attention_factor (no explicit override, no mscale pair): 0.1*ln(factor) + 1.
+	def := config.RoPE{
+		Type: "yarn", Theta: 10000.0, Factor: 4.0, OrigMaxPos: 2048,
+		BetaFast: 32.0, BetaSlow: 1.0, Truncate: true,
+	}
+	_, afDef := yarnInvFreq(64, def)
+	wantDef := 0.1*math.Log(4.0) + 1.0
+	if math.Abs(afDef-wantDef) > 1e-12 {
+		t.Fatalf("default YaRN attention_factor = %.12f, want %.12f", afDef, wantDef)
+	}
+
+	// scale <= 1 yields attention_factor == 1.0.
+	unit := def
+	unit.Factor = 1.0
+	if _, af := yarnInvFreq(64, unit); af != 1.0 {
+		t.Fatalf("factor=1.0 attention_factor = %g, want 1.0", af)
 	}
 }

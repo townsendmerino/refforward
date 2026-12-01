@@ -31,10 +31,11 @@ per architecture.
   window), guarded by boundary tests, reader/dtype unit tests, and anchored against the
   committed `testdata/llama-tiny/` checkpoint and `testdata/llama_tiny_text_golden.json`.
 - **Phase 2 — Expand by cluster.** Add reusable primitives and architecture families in
-  ascending cost order from `docs/phase0-clusters.md`: C1 remainder (`phi3`, `internlm2`,
-  `internlm3`, dense `granite` — done and anchored alongside `llama`, `qwen2`, and
-  non-windowed `mistral`), dense GQA variants (QK-norm, sliding window, NoPE, YaRN,
-  partial/M-RoPE), plain MoE, bidirectional encoders (BERT / RoBERTa / Nomic / GTE),
+  ascending cost order from `docs/phase0-clusters.md`: C1 (`llama`, `qwen2`, `mistral`,
+  `phi3`, `internlm2`, `internlm3`, dense `granite` — done and anchored), C2 dense GQA
+  variants (`mistral` sliding window, `smollm3`, `ministral3`, `olmo3`, and `qwen3` —
+  done and anchored; remaining: partial/M-RoPE families `spark2_5`, `glm_ocr`, `qwen2_5_vl`,
+  `qwen3_vl`), plain MoE, bidirectional encoders (BERT / RoBERTa / Nomic / GTE),
   Gemma 1–4, classic LayerNorm/parallel blocks (GPT-2, Cohere), MLA (DeepSeek / Kimi),
   hybrid recurrent/SSM (LFM2, Mamba-2, DeltaNet, KDA), and vision / audio towers. Each
   family ships with its own HF anchor golden.

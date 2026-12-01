@@ -132,41 +132,51 @@ func TestAnchorInternLM3Tiny(t *testing.T) {
 	)
 }
 
-type graniteGolden struct {
+func TestAnchorMistralTinyWindow(t *testing.T) {
+	t.Parallel()
+	runTextAnchor(
+		t,
+		"mistral-tiny-window",
+		filepath.Join("..", "testdata", "mistral-tiny-window"),
+		filepath.Join("..", "testdata", "mistral_tiny_window_golden.json"),
+	)
+}
+
+type forwardSummaryGolden struct {
 	IDs    []int       `json:"ids"`
 	Argmax int         `json:"argmax"`
 	TopK   [][]float64 `json:"top_k"`
 }
 
-type graniteFullGolden struct {
+type forwardFullGolden struct {
 	Argmax int       `json:"argmax"`
 	Logits []float64 `json:"logits"`
 }
 
-func TestAnchorGraniteDenseTiny(t *testing.T) {
-	t.Parallel()
+func runForwardFullAnchor(t *testing.T, label, ckptDir, goldenPath, fullPath string) {
+	t.Helper()
 
-	goldenRaw, err := os.ReadFile(filepath.Join("..", "testdata", "granite_dense_forward_golden.json"))
+	goldenRaw, err := os.ReadFile(goldenPath)
 	if err != nil {
-		t.Fatalf("read granite golden: %v", err)
+		t.Fatalf("read %s golden: %v", label, err)
 	}
-	var golden graniteGolden
+	var golden forwardSummaryGolden
 	if err := json.Unmarshal(goldenRaw, &golden); err != nil {
-		t.Fatalf("parse granite golden: %v", err)
+		t.Fatalf("parse %s golden: %v", label, err)
 	}
 
-	fullRaw, err := os.ReadFile(filepath.Join("..", "testdata", "granite_dense_forward_full.json"))
+	fullRaw, err := os.ReadFile(fullPath)
 	if err != nil {
-		t.Fatalf("read granite full golden: %v", err)
+		t.Fatalf("read %s full golden: %v", label, err)
 	}
-	var full graniteFullGolden
+	var full forwardFullGolden
 	if err := json.Unmarshal(fullRaw, &full); err != nil {
-		t.Fatalf("parse granite full golden: %v", err)
+		t.Fatalf("parse %s full golden: %v", label, err)
 	}
 
-	model, err := Load(filepath.Join("..", "testdata", "granite-dense-tiny"))
+	model, err := Load(ckptDir)
 	if err != nil {
-		t.Fatalf("Load(granite-dense-tiny): %v", err)
+		t.Fatalf("Load(%s): %v", label, err)
 	}
 	defer model.Close()
 
@@ -181,7 +191,7 @@ func TestAnchorGraniteDenseTiny(t *testing.T) {
 	gotArgmax := Argmax(gotLogits)
 	cos := cosine(gotLogits, full.Logits)
 	diff := maxAbsDiff(gotLogits, full.Logits)
-	t.Logf("granite-dense-tiny anchor: argmax=%d cosine=%.10f max_abs_diff=%.3e", gotArgmax, cos, diff)
+	t.Logf("%s anchor: argmax=%d cosine=%.10f max_abs_diff=%.3e", label, gotArgmax, cos, diff)
 
 	if gotArgmax != golden.Argmax || gotArgmax != full.Argmax {
 		t.Errorf("argmax = %d, want golden=%d full=%d (cosine=%.10f, max_abs_diff=%.3e)",
@@ -225,15 +235,60 @@ func TestAnchorGraniteDenseTiny(t *testing.T) {
 	}
 }
 
-func TestAnchorQwen2RealOptIn(t *testing.T) {
-	ckptDir := os.Getenv("REFFORWARD_QWEN2_05B_DIR")
+func TestAnchorGraniteDenseTiny(t *testing.T) {
+	t.Parallel()
+	runForwardFullAnchor(
+		t,
+		"granite-dense-tiny",
+		filepath.Join("..", "testdata", "granite-dense-tiny"),
+		filepath.Join("..", "testdata", "granite_dense_forward_golden.json"),
+		filepath.Join("..", "testdata", "granite_dense_forward_full.json"),
+	)
+}
+
+func TestAnchorSmolLM3Tiny(t *testing.T) {
+	t.Parallel()
+	runForwardFullAnchor(
+		t,
+		"smollm3-tiny",
+		filepath.Join("..", "testdata", "smollm3-tiny"),
+		filepath.Join("..", "testdata", "smollm3_forward_golden.json"),
+		filepath.Join("..", "testdata", "smollm3_forward_full.json"),
+	)
+}
+
+func TestAnchorMinistral3Tiny(t *testing.T) {
+	t.Parallel()
+	runForwardFullAnchor(
+		t,
+		"ministral3-tiny",
+		filepath.Join("..", "testdata", "ministral3-tiny"),
+		filepath.Join("..", "testdata", "ministral3_forward_golden.json"),
+		filepath.Join("..", "testdata", "ministral3_forward_full.json"),
+	)
+}
+
+func TestAnchorOlmo3Tiny(t *testing.T) {
+	t.Parallel()
+	runForwardFullAnchor(
+		t,
+		"olmo3-tiny",
+		filepath.Join("..", "testdata", "olmo3-tiny"),
+		filepath.Join("..", "testdata", "olmo3_forward_golden.json"),
+		filepath.Join("..", "testdata", "olmo3_forward_full.json"),
+	)
+}
+
+func runRealGzipAnchor(t *testing.T, envVar, label, goldenPath string) {
+	t.Helper()
+	ckptDir := os.Getenv(envVar)
 	if ckptDir == "" {
-		t.Skip("REFFORWARD_QWEN2_05B_DIR is not set; skipping opt-in real Qwen2.5-0.5B-Instruct anchor")
+		t.Skipf("%s is not set; skipping opt-in real %s anchor", envVar, label)
 	}
 
-	f, err := os.Open(filepath.Join("..", "testdata", "qwen2_real_golden.json.gz"))
+	f, err := os.Open(goldenPath)
 	if err != nil {
-		t.Fatalf("open qwen2 real golden: %v", err)
+		t.Fatalf("open %s real golden: %v", label, err)
 	}
 	defer f.Close()
 	gzr, err := gzip.NewReader(f)
@@ -243,7 +298,7 @@ func TestAnchorQwen2RealOptIn(t *testing.T) {
 	defer gzr.Close()
 	var want anchorGolden
 	if err := json.NewDecoder(gzr).Decode(&want); err != nil {
-		t.Fatalf("decode qwen2 real golden: %v", err)
+		t.Fatalf("decode %s real golden: %v", label, err)
 	}
 
 	model, err := Load(ckptDir)
@@ -254,8 +309,8 @@ func TestAnchorQwen2RealOptIn(t *testing.T) {
 
 	gotLogits, gotCont, err := model.GreedyContinueWithProgress(want.PromptIDs, want.NNew, func(p Progress) {
 		if p.Kind == ProgressStep {
-			fmt.Fprintf(os.Stderr, "qwen2-0.5b-real: step %d/%d seq=%d %.2fs\n",
-				p.Step, p.TotalSteps, p.SeqLen, p.Elapsed.Seconds())
+			fmt.Fprintf(os.Stderr, "%s: step %d/%d seq=%d %.2fs\n",
+				label, p.Step, p.TotalSteps, p.SeqLen, p.Elapsed.Seconds())
 		}
 	})
 	if err != nil {
@@ -268,7 +323,7 @@ func TestAnchorQwen2RealOptIn(t *testing.T) {
 	gotArgmax := Argmax(gotLogits)
 	cos := cosine(gotLogits, want.LastLogits)
 	diff := maxAbsDiff(gotLogits, want.LastLogits)
-	t.Logf("qwen2-0.5b-real anchor: argmax=%d cont=%v cosine=%.10f max_abs_diff=%.3e", gotArgmax, gotCont, cos, diff)
+	t.Logf("%s anchor: argmax=%d cont=%v cosine=%.10f max_abs_diff=%.3e", label, gotArgmax, gotCont, cos, diff)
 
 	if gotArgmax != want.Argmax {
 		t.Errorf("argmax = %d, want %d (cosine=%.10f, max_abs_diff=%.3e)", gotArgmax, want.Argmax, cos, diff)
@@ -284,6 +339,24 @@ func TestAnchorQwen2RealOptIn(t *testing.T) {
 	if diff > maxDiff {
 		t.Errorf("max_abs_diff(last_logits) = %.3e > %.0e (cosine=%.10f)", diff, maxDiff, cos)
 	}
+}
+
+func TestAnchorQwen2RealOptIn(t *testing.T) {
+	runRealGzipAnchor(
+		t,
+		"REFFORWARD_QWEN2_05B_DIR",
+		"qwen2-0.5b-real",
+		filepath.Join("..", "testdata", "qwen2_real_golden.json.gz"),
+	)
+}
+
+func TestAnchorQwen3RealOptIn(t *testing.T) {
+	runRealGzipAnchor(
+		t,
+		"REFFORWARD_QWEN3_17B_DIR",
+		"qwen3-1.7b-real",
+		filepath.Join("..", "testdata", "qwen3_real_golden.json.gz"),
+	)
 }
 
 func hashFloat64s(xs []float64) string {
@@ -664,5 +737,134 @@ func TestGraniteResidualMultiplier(t *testing.T) {
 	}
 	if diff := maxAbsDiff(lA, lB); diff > 1e-12 {
 		t.Fatalf("residual_multiplier=0.25 vs pre-scaled o/down proj max_abs_diff = %.3e > 1e-12", diff)
+	}
+}
+
+func TestQwen3PerHeadQKNorm(t *testing.T) {
+	t.Parallel()
+
+	// Synthetic 1-layer Qwen3 checkpoint (2 Q heads, 1 KV head, head_dim=4,
+	// hidden_size=8, eps=1e-12). Per-head RMSNorm makes each head invariant to
+	// positive rescaling of that single head's projection rows (up to eps), which
+	// neither whole-vector QK-norm nor unnormalized Q/K satisfies.
+	build := func(dir string, head0Scale float32, qNormW, kNormW []float32) {
+		cfgJSON := `{
+			"model_type": "qwen3",
+			"vocab_size": 8,
+			"hidden_size": 8,
+			"intermediate_size": 12,
+			"num_hidden_layers": 1,
+			"num_attention_heads": 2,
+			"num_key_value_heads": 1,
+			"head_dim": 4,
+			"rms_norm_eps": 1e-12,
+			"rope_theta": 1000000.0,
+			"tie_word_embeddings": true
+		}`
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		type spec struct {
+			name  string
+			shape []int
+			vals  []float32
+		}
+		fill := func(n int, scale float32) []float32 {
+			v := make([]float32, n)
+			for i := range n {
+				v[i] = float32(((i*7)%11)-5) * scale
+			}
+			return v
+		}
+		ones := func(n int) []float32 {
+			v := make([]float32, n)
+			for i := range n {
+				v[i] = 1.0
+			}
+			return v
+		}
+		qProj := fill(8*8, 0.25)
+		// Scale only head 0's rows [0:4] by head0Scale.
+		for i := range 4 * 8 {
+			qProj[i] *= head0Scale
+		}
+		specs := []spec{
+			{"model.embed_tokens.weight", []int{8, 8}, fill(8*8, 0.3)},
+			{"model.layers.0.input_layernorm.weight", []int{8}, ones(8)},
+			{"model.layers.0.self_attn.q_proj.weight", []int{8, 8}, qProj},
+			{"model.layers.0.self_attn.k_proj.weight", []int{4, 8}, fill(4*8, 0.25)},
+			{"model.layers.0.self_attn.v_proj.weight", []int{4, 8}, fill(4*8, 0.25)},
+			{"model.layers.0.self_attn.o_proj.weight", []int{8, 8}, fill(8*8, 0.25)},
+			{"model.layers.0.self_attn.q_norm.weight", []int{4}, qNormW},
+			{"model.layers.0.self_attn.k_norm.weight", []int{4}, kNormW},
+			{"model.layers.0.post_attention_layernorm.weight", []int{8}, ones(8)},
+			{"model.layers.0.mlp.gate_proj.weight", []int{12, 8}, fill(12*8, 0.15)},
+			{"model.layers.0.mlp.up_proj.weight", []int{12, 8}, fill(12*8, 0.15)},
+			{"model.layers.0.mlp.down_proj.weight", []int{8, 12}, fill(8*12, 0.15)},
+			{"model.norm.weight", []int{8}, ones(8)},
+		}
+		hdr := make(map[string]any, len(specs))
+		var payload []byte
+		for _, sp := range specs {
+			start := len(payload)
+			for _, f := range sp.vals {
+				var b [4]byte
+				binary.LittleEndian.PutUint32(b[:], math.Float32bits(f))
+				payload = append(payload, b[:]...)
+			}
+			hdr[sp.name] = map[string]any{
+				"dtype":        "F32",
+				"shape":        sp.shape,
+				"data_offsets": []int{start, len(payload)},
+			}
+		}
+		hdrBytes, _ := json.Marshal(hdr)
+		buf := make([]byte, 8+len(hdrBytes)+len(payload))
+		binary.LittleEndian.PutUint64(buf[:8], uint64(len(hdrBytes)))
+		copy(buf[8:], hdrBytes)
+		copy(buf[8+len(hdrBytes):], payload)
+		if err := os.WriteFile(filepath.Join(dir, "model.safetensors"), buf, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run := func(dir string) []float64 {
+		m, err := Load(dir)
+		if err != nil {
+			t.Fatalf("Load(%s): %v", dir, err)
+		}
+		defer m.Close()
+		logits, err := m.LastLogits([]int{1, 3, 5, 2})
+		if err != nil {
+			t.Fatalf("LastLogits: %v", err)
+		}
+		return logits
+	}
+
+	baseQ := []float32{1.2, 0.7, 1.5, 0.9}
+	baseK := []float32{0.8, 1.3, 0.6, 1.1}
+	dirBase := t.TempDir()
+	dirHead0Scaled := t.TempDir()
+	dirQKBalanced := t.TempDir()
+	dirQDoubled := t.TempDir()
+
+	build(dirBase, 1.0, baseQ, baseK)
+	build(dirHead0Scaled, 10.0, baseQ, baseK)
+	build(dirQKBalanced, 1.0, []float32{2.4, 1.4, 3.0, 1.8}, []float32{0.4, 0.65, 0.3, 0.55})
+	build(dirQDoubled, 1.0, []float32{2.4, 1.4, 3.0, 1.8}, baseK)
+
+	lBase := run(dirBase)
+	lHead0 := run(dirHead0Scaled)
+	lBalanced := run(dirQKBalanced)
+	lQDoubled := run(dirQDoubled)
+
+	if diff := maxAbsDiff(lBase, lHead0); diff > 1e-10 {
+		t.Errorf("per-head QK-norm head-0 scale invariance max_abs_diff = %.3e > 1e-10", diff)
+	}
+	if diff := maxAbsDiff(lBase, lBalanced); diff > 1e-12 {
+		t.Errorf("balanced (2*q_norm, 0.5*k_norm) max_abs_diff = %.3e > 1e-12", diff)
+	}
+	if diff := maxAbsDiff(lBase, lQDoubled); diff < 1e-3 {
+		t.Errorf("2*q_norm_weight had negligible effect (max_abs_diff = %.3e < 1e-3); q_norm.weight may be ignored", diff)
 	}
 }

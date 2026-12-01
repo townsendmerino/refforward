@@ -7,9 +7,15 @@
 // stored dtype (F32, BF16 or F16) and are converted to float64 a row at a time, which
 // is exact, so the only rounding is float64 arithmetic.
 //
-// Supported families are those config.Parse accepts. They differ only in tensor
-// names and layout, which the load functions map onto one llamaLayer, and in
-// granite's scalar multipliers, which the forward applies for every family.
+// Supported families are llama, qwen2, qwen3, mistral (full and sliding window),
+// phi3, internlm2, internlm3, dense granite, smollm3, ministral3, and olmo3.
+// Family differences map onto shared, named mechanisms on llamaLayer: fused or
+// grouped QKV/MLP views (phi3, internlm2), per-layer sliding-window causal masks
+// (mistral, ministral3, olmo3, smollm3, qwen3), per-layer RoPE on/off (smollm3
+// NoPE), YaRN inverse frequencies and attention scaling (ministral3, olmo3),
+// per-head (qwen3) and whole-vector (olmo3) QK-RMSNorm, post-only norm placement
+// (olmo3), position-dependent query scaling (ministral3), and scalar multipliers
+// (granite).
 package forward
 
 import (
@@ -46,10 +52,12 @@ type Progress struct {
 // ProgressFunc is an optional callback invoked as forward passes progress.
 type ProgressFunc func(Progress)
 
-// llamaLayer holds one decoder layer's weights in the common Llama shape. Biases are
-// nil when the family has none. Matrices are views into the checkpoint, never copies.
+// llamaLayer holds one decoder layer's weights and per-layer attention/RoPE
+// settings in the common Llama shape. Optional norms and biases are nil when
+// unused. Matrices are views into the checkpoint, never copies.
 type llamaLayer struct {
-	inputNorm    []float64
+	attnPreNorm  []float64 // pre-attention RMSNorm (NormPre)
+	attnPostNorm []float64 // post-attention RMSNorm before residual add (NormPostOnly)
 	qWeight      weightMatrix
 	qBias        []float64
 	kWeight      weightMatrix
@@ -58,14 +66,22 @@ type llamaLayer struct {
 	vBias        []float64
 	oWeight      weightMatrix
 	oBias        []float64
-	postAttnNorm []float64
+	qNorm        []float64 // optional QK-RMSNorm on Q ([head_dim] or [qDim])
+	kNorm        []float64 // optional QK-RMSNorm on K ([head_dim] or [kvDim])
+	mlpPreNorm   []float64 // pre-MLP RMSNorm (NormPre)
+	mlpPostNorm  []float64 // post-MLP RMSNorm before residual add (NormPostOnly)
 	gateWeight   weightMatrix
 	upWeight     weightMatrix
 	downWeight   weightMatrix
+
+	slidingWindow  int       // 0 means full causal attention (0..pos)
+	useRoPE        bool      // false skips RoPE on this layer (SmolLM3 NoPE)
+	invFreq        []float64 // per-layer RoPE inverse frequencies (nil when !useRoPE)
+	ropeAttnFactor float64   // cos/sin multiplier (1.0 except YaRN)
 }
 
-// Model holds a loaded Llama-cluster checkpoint with weight matrices backed by
-// raw safetensors views and small 1D vectors (norms, biases) decoded to float64.
+// Model holds a loaded decoder checkpoint with weight matrices backed by raw
+// safetensors views and small 1D vectors (norms, biases) decoded to float64.
 type Model struct {
 	cfg         config.Llama
 	store       *safetensors.Store
@@ -73,7 +89,6 @@ type Model struct {
 	layers      []llamaLayer
 	finalNorm   []float64
 	lmHead      weightMatrix
-	invFreq     []float64
 	closed      bool // weight views point into unmapped memory once set
 }
 
@@ -134,6 +149,18 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		if err != nil {
 			return nil, err
 		}
+		lc := cfg.Layers[i]
+		layers[i].slidingWindow = lc.SlidingWindow
+		layers[i].useRoPE = lc.UseRoPE
+		if lc.UseRoPE {
+			switch lc.RoPE.Type {
+			case "yarn":
+				layers[i].invFreq, layers[i].ropeAttnFactor = yarnInvFreq(cfg.HeadDim, lc.RoPE)
+			default:
+				layers[i].invFreq = ropeInvFreq(cfg.HeadDim, lc.RoPE.Theta)
+				layers[i].ropeAttnFactor = 1.0
+			}
+		}
 	}
 
 	finalNorm, err := readTensor(store, "model.norm.weight", cfg.HiddenSize)
@@ -157,21 +184,35 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		layers:      layers,
 		finalNorm:   finalNorm,
 		lmHead:      lmHead,
-		invFreq:     ropeInvFreq(cfg.HeadDim, cfg.RopeTheta),
 	}, nil
 }
 
-// loadStandardLayer reads a layer stored with Llama's separate tensor names
-// (q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj), which llama,
-// qwen2, mistral, internlm3 and granite all use.
+// loadStandardLayer reads a layer stored with Llama's separate projection and MLP
+// names (q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj), plus
+// family-specific norm placement (NormPre vs NormPostOnly) and optional QK-norm
+// weights (QKNormPerHead on qwen3, QKNormWhole on olmo3).
 func loadStandardLayer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
 	qDim := cfg.NumAttentionHeads * cfg.HeadDim
 	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
 	var err error
 
-	if l.inputNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
-		return err
+	switch cfg.NormPlacement {
+	case config.NormPre:
+		if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
+			return err
+		}
+		if l.mlpPreNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
+			return err
+		}
+	case config.NormPostOnly:
+		if l.attnPostNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
+			return err
+		}
+		if l.mlpPostNorm, err = readTensor(store, pfx+"post_feedforward_layernorm.weight", cfg.HiddenSize); err != nil {
+			return err
+		}
 	}
+
 	v, err := viewTensor(store, pfx+"self_attn.q_proj.weight", qDim, cfg.HiddenSize)
 	if err != nil {
 		return err
@@ -200,7 +241,7 @@ func loadStandardLayer(cfg config.Llama, store *safetensors.Store, pfx string, l
 		if l.vBias, err = readTensor(store, pfx+"self_attn.v_proj.bias", kvDim); err != nil {
 			return err
 		}
-		// Qwen2 omits o_proj.bias even when QKV biases are present; Llama includes it.
+		// Qwen2 omits o_proj.bias even when QKV biases are present; other bias-enabled families include it.
 		if store.Has(pfx + "self_attn.o_proj.bias") {
 			if l.oBias, err = readTensor(store, pfx+"self_attn.o_proj.bias", cfg.HiddenSize); err != nil {
 				return err
@@ -208,9 +249,23 @@ func loadStandardLayer(cfg config.Llama, store *safetensors.Store, pfx string, l
 		}
 	}
 
-	if l.postAttnNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
-		return err
+	switch cfg.QKNorm {
+	case config.QKNormPerHead:
+		if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", cfg.HeadDim); err != nil {
+			return err
+		}
+		if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", cfg.HeadDim); err != nil {
+			return err
+		}
+	case config.QKNormWhole:
+		if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", qDim); err != nil {
+			return err
+		}
+		if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", kvDim); err != nil {
+			return err
+		}
 	}
+
 	if v, err = viewTensor(store, pfx+"mlp.gate_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
 		return err
 	}
@@ -233,7 +288,7 @@ func loadPhi3Layer(cfg config.Llama, store *safetensors.Store, pfx string, l *ll
 	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
 	var err error
 
-	if l.inputNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
+	if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
 		return err
 	}
 	qkv, err := viewTensor(store, pfx+"self_attn.qkv_proj.weight", qDim+2*kvDim, cfg.HiddenSize)
@@ -262,7 +317,7 @@ func loadPhi3Layer(cfg config.Llama, store *safetensors.Store, pfx string, l *ll
 	}
 	l.oWeight = contigMatrix(oView)
 
-	if l.postAttnNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
+	if l.mlpPreNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
 		return err
 	}
 	gateUp, err := viewTensor(store, pfx+"mlp.gate_up_proj.weight", 2*cfg.IntermediateSize, cfg.HiddenSize)
@@ -303,7 +358,7 @@ func loadInternLM2Layer(cfg config.Llama, store *safetensors.Store, pfx string, 
 	groupStride := (groupSize + 2) * cfg.HeadDim
 	var err error
 
-	if l.inputNorm, err = readTensor(store, pfx+"attention_norm.weight", cfg.HiddenSize); err != nil {
+	if l.attnPreNorm, err = readTensor(store, pfx+"attention_norm.weight", cfg.HiddenSize); err != nil {
 		return err
 	}
 	wqkv, err := viewTensor(store, pfx+"attention.wqkv.weight", qDim+2*kvDim, cfg.HiddenSize)
@@ -320,7 +375,7 @@ func loadInternLM2Layer(cfg config.Llama, store *safetensors.Store, pfx string, 
 	}
 	l.oWeight = contigMatrix(wo)
 
-	if l.postAttnNorm, err = readTensor(store, pfx+"ffn_norm.weight", cfg.HiddenSize); err != nil {
+	if l.mlpPreNorm, err = readTensor(store, pfx+"ffn_norm.weight", cfg.HiddenSize); err != nil {
 		return err
 	}
 	w1, err := viewTensor(store, pfx+"feed_forward.w1.weight", cfg.IntermediateSize, cfg.HiddenSize)
@@ -393,13 +448,14 @@ func (m *Model) LastLogitsWithProgress(inputIDs []int, onProgress ProgressFunc) 
 // token that would follow the last input. step and totalSteps only label progress
 // events; start is when the enclosing call began, for their Elapsed field.
 //
-// The pass is the textbook pre-norm decoder, one layer at a time over the whole
-// sequence:
+// The pass runs one layer at a time over the whole sequence. Each layer applies
+// either pre-norm (Llama et al.: attnPreNorm/mlpPreNorm set, post norms nil) or
+// post-only norm (Olmo 3: pre norms nil, attnPostNorm/mlpPostNorm set):
 //
 //	x = embed(ids) * EmbeddingMultiplier
 //	for each layer:
-//	    x += ResidualMultiplier * attention(rmsNorm(x))
-//	    x += ResidualMultiplier * mlp(rmsNorm(x))
+//	    x += ResidualMultiplier * normIf(attention(normIf(x, attnPreNorm)), attnPostNorm)
+//	    x += ResidualMultiplier * normIf(mlp(normIf(x, mlpPreNorm)), mlpPostNorm)
 //	logits = lmHead(rmsNorm(x[last])) / LogitsScaling
 //
 // The scalars are 1.0 for every family except granite (see config.Llama).
@@ -414,8 +470,10 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 	// Dynamic NTK scaling only changes the RoPE base once the sequence outgrows the
 	// trained context, so inside that window it is plain RoPE. Past it, refuse rather
 	// than silently produce unscaled positions.
-	if m.cfg.RopeType == "dynamic" && seqLen > m.cfg.MaxPositionEmbeddings {
-		return nil, fmt.Errorf("dynamic NTK RoPE for seq_len=%d > max_position_embeddings=%d is not implemented", seqLen, m.cfg.MaxPositionEmbeddings)
+	for _, lc := range m.cfg.Layers {
+		if lc.UseRoPE && lc.RoPE.Type == "dynamic" && seqLen > m.cfg.MaxPositionEmbeddings {
+			return nil, fmt.Errorf("dynamic NTK RoPE for seq_len=%d > max_position_embeddings=%d is not implemented", seqLen, m.cfg.MaxPositionEmbeddings)
+		}
 	}
 	emit := func(kind ProgressKind, layer int) {
 		if onProgress != nil {
@@ -433,8 +491,10 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 	}
 	for l := range m.layers {
 		layer := &m.layers[l]
-		addScaled(x, m.attention(layer, m.normAll(x, layer.inputNorm)), m.cfg.ResidualMultiplier)
-		addScaled(x, m.mlp(layer, m.normAll(x, layer.postAttnNorm)), m.cfg.ResidualMultiplier)
+		attnOut := m.attention(layer, m.normIf(x, layer.attnPreNorm))
+		addScaled(x, m.normIf(attnOut, layer.attnPostNorm), m.cfg.ResidualMultiplier)
+		mlpOut := m.mlp(layer, m.normIf(x, layer.mlpPreNorm))
+		addScaled(x, m.normIf(mlpOut, layer.mlpPostNorm), m.cfg.ResidualMultiplier)
 		emit(ProgressLayer, l+1)
 	}
 
@@ -470,8 +530,12 @@ func (m *Model) embed(inputIDs []int) ([][]float64, error) {
 	return x, nil
 }
 
-// normAll applies RMSNorm with weight w to every position, returning new vectors.
-func (m *Model) normAll(x [][]float64, w []float64) [][]float64 {
+// normIf applies RMSNorm with weight w to every position when w is non-nil, or
+// returns x unchanged when this norm slot is absent for the model's NormPlacement.
+func (m *Model) normIf(x [][]float64, w []float64) [][]float64 {
+	if w == nil {
+		return x
+	}
 	out := make([][]float64, len(x))
 	for pos := range x {
 		out[pos] = rmsNorm(x[pos], w, m.cfg.RMSNormEps)
@@ -479,13 +543,15 @@ func (m *Model) normAll(x [][]float64, w []float64) [][]float64 {
 	return out
 }
 
-// attention is causal grouped-query self-attention over the normed inputs h,
-// returning the output projection for every position.
+// attention is causal grouped-query self-attention over h, returning the output
+// projection for every position.
 //
-// Query head h reads key/value head h/groupSize, so groups of consecutive query
-// heads share one K/V head (groupSize 1 is ordinary multi-head attention). Position
-// pos attends to positions 0..pos only. RoPE rotates queries and keys by their
-// absolute position before the dot products.
+// Query head hd reads key/value head hd/groupSize, so groups of consecutive query
+// heads share one K/V head (groupSize 1 is ordinary multi-head attention). After
+// projecting Q, K and V, the block applies optional QK-RMSNorm (per-head on Qwen3,
+// whole-vector on Olmo 3), optional per-layer RoPE (standard or YaRN; skipped on
+// SmolLM3 NoPE layers), and optional post-RoPE query scaling (Ministral 3).
+// Position pos attends to causalWindowStart(pos, slidingWindow)..pos inclusive.
 func (m *Model) attention(layer *llamaLayer, h [][]float64) [][]float64 {
 	seqLen := len(h)
 	hSize := m.cfg.HiddenSize
@@ -499,26 +565,37 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64) [][]float64 {
 	qs := linearBatch(h, layer.qWeight, layer.qBias, qDim, hSize)
 	ks := linearBatch(h, layer.kWeight, layer.kBias, kvDim, hSize)
 	vs := linearBatch(h, layer.vWeight, layer.vBias, kvDim, hSize)
-	for pos := range seqLen {
-		applyRoPE(qs[pos], nHeads, headDim, pos, m.invFreq)
-		applyRoPE(ks[pos], nKV, headDim, pos, m.invFreq)
+
+	applyQKNorm(qs, layer.qNorm, m.cfg.QKNorm, nHeads, headDim, m.cfg.RMSNormEps)
+	applyQKNorm(ks, layer.kNorm, m.cfg.QKNorm, nKV, headDim, m.cfg.RMSNormEps)
+
+	if layer.useRoPE {
+		for pos := range seqLen {
+			applyRoPE(qs[pos], nHeads, headDim, pos, layer.invFreq, layer.ropeAttnFactor)
+			applyRoPE(ks[pos], nKV, headDim, pos, layer.invFreq, layer.ropeAttnFactor)
+		}
 	}
+	scaleQueriesByPosition(qs, m.cfg.AttnQueryBeta, m.cfg.AttnQueryOrigPos)
 
 	attnOuts := make([][]float64, seqLen)
 	for pos := range seqLen {
 		attnOut := make([]float64, qDim)
-		scores := make([]float64, pos+1)
+		start := causalWindowStart(pos, layer.slidingWindow)
+		nKeys := pos - start + 1
+		scores := make([]float64, nKeys)
 		for hd := range nHeads {
 			kvHead := hd / groupSize
 			qHead := qs[pos][hd*headDim : (hd+1)*headDim]
-			for t := range pos + 1 {
+			for k := range nKeys {
+				t := start + k
 				kHead := ks[t][kvHead*headDim : (kvHead+1)*headDim]
-				scores[t] = dot(qHead, kHead) * m.cfg.AttentionScale
+				scores[k] = dot(qHead, kHead) * m.cfg.AttentionScale
 			}
 			softmaxInPlace(scores)
 			outHead := attnOut[hd*headDim : (hd+1)*headDim]
-			for t := range pos + 1 {
-				w := scores[t]
+			for k := range nKeys {
+				w := scores[k]
+				t := start + k
 				vHead := vs[t][kvHead*headDim : (kvHead+1)*headDim]
 				for d := range headDim {
 					outHead[d] += w * vHead[d]

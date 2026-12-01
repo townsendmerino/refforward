@@ -153,14 +153,24 @@ func TestParseRejectsUnsupported(t *testing.T) {
 			wantSub: "sliding_window",
 		},
 		{
-			name:    "mistral_sliding_window",
-			json:    `{"model_type":"mistral","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"sliding_window":4096}`,
-			wantSub: "sliding_window",
-		},
-		{
 			name:    "phi3_sliding_window",
 			json:    `{"model_type":"phi3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"sliding_window":2047}`,
 			wantSub: "sliding_window",
+		},
+		{
+			name:    "mistral_nonpositive_sliding_window",
+			json:    `{"model_type":"mistral","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"sliding_window":0}`,
+			wantSub: "sliding_window",
+		},
+		{
+			name:    "mistral_attention_bias",
+			json:    `{"model_type":"mistral","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"attention_bias":true}`,
+			wantSub: "attention_bias",
+		},
+		{
+			name:    "ministral3_attention_bias",
+			json:    `{"model_type":"ministral3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"attention_bias":true}`,
+			wantSub: "attention_bias",
 		},
 		{
 			name:    "phi3_rope_scaling_longrope",
@@ -193,9 +203,59 @@ func TestParseRejectsUnsupported(t *testing.T) {
 			wantSub: "llama3",
 		},
 		{
-			name:    "rope_scaling_legacy_type_yarn",
-			json:    `{"model_type":"llama","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"rope_scaling":{"type":"yarn","factor":4.0}}`,
-			wantSub: "yarn",
+			name:    "rope_scaling_legacy_type_linear",
+			json:    `{"model_type":"llama","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"rope_scaling":{"type":"linear","factor":4.0}}`,
+			wantSub: "linear",
+		},
+		{
+			name:    "yarn_missing_orig_max_pos",
+			json:    `{"model_type":"ministral3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"rope_parameters":{"rope_type":"yarn","factor":4.0}}`,
+			wantSub: "original_max_position_embeddings",
+		},
+		{
+			name:    "llama4_scaling_beta_on_llama",
+			json:    `{"model_type":"llama","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"rope_parameters":{"rope_type":"default","llama_4_scaling_beta":0.2}}`,
+			wantSub: "llama_4_scaling_beta",
+		},
+		{
+			name:    "no_rope_layers_on_llama",
+			json:    `{"model_type":"llama","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":2,"num_attention_heads":2,"no_rope_layers":[1,0]}`,
+			wantSub: "no_rope_layers",
+		},
+		{
+			name:    "smollm3_no_rope_layers_bad_value",
+			json:    `{"model_type":"smollm3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":2,"num_attention_heads":2,"no_rope_layers":[1,2]}`,
+			wantSub: "no_rope_layers",
+		},
+		{
+			name:    "smollm3_no_rope_layers_wrong_len",
+			json:    `{"model_type":"smollm3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":2,"num_attention_heads":2,"no_rope_layers":[1]}`,
+			wantSub: "no_rope_layers",
+		},
+		{
+			name:    "layer_types_on_mistral",
+			json:    `{"model_type":"mistral","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"layer_types":["full_attention"]}`,
+			wantSub: "layer_types",
+		},
+		{
+			name:    "olmo3_unknown_layer_type",
+			json:    `{"model_type":"olmo3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"layer_types":["linear_attention"]}`,
+			wantSub: "linear_attention",
+		},
+		{
+			name:    "olmo3_unknown_rope_parameters_key",
+			json:    `{"model_type":"olmo3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"layer_types":["full_attention"],"rope_parameters":{"full_attention":{"rope_type":"default"},"linear_attention":{"rope_type":"default"}}}`,
+			wantSub: "linear_attention",
+		},
+		{
+			name:    "olmo3_sliding_without_window",
+			json:    `{"model_type":"olmo3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":2,"num_attention_heads":2,"layer_types":["sliding_attention","full_attention"]}`,
+			wantSub: "sliding_window",
+		},
+		{
+			name:    "per_layer_rope_parameters_on_llama",
+			json:    `{"model_type":"llama","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"rope_parameters":{"full_attention":{"rope_type":"default"}}}`,
+			wantSub: "rope_parameters",
 		},
 		{
 			name:    "rope_parameters_longrope",
@@ -256,5 +316,152 @@ func TestParseQwen2SlidingWindowOff(t *testing.T) {
 	}
 	if m.ModelType != "qwen2" {
 		t.Fatalf("ModelType = %q", m.ModelType)
+	}
+}
+
+func TestLoadC2aFixtures(t *testing.T) {
+	t.Parallel()
+
+	mistral, err := LoadFile(filepath.Join("..", "testdata", "mistral-tiny-window", "config.json"))
+	if err != nil {
+		t.Fatalf("LoadFile(mistral-tiny-window): %v", err)
+	}
+	if mistral.ModelType != "mistral" || mistral.NumHiddenLayers != 3 || mistral.HeadDim != 32 ||
+		mistral.NormPlacement != NormPre || mistral.QKNorm != QKNormNone {
+		t.Fatalf("unexpected mistral-tiny-window config: %+v", mistral)
+	}
+	for i, lc := range mistral.Layers {
+		if lc.SlidingWindow != 16 || !lc.UseRoPE || lc.RoPE.Type != "default" || lc.RoPE.Theta != 10000.0 {
+			t.Fatalf("mistral layer %d = %+v", i, lc)
+		}
+	}
+
+	smol, err := LoadFile(filepath.Join("..", "testdata", "smollm3-tiny", "config.json"))
+	if err != nil {
+		t.Fatalf("LoadFile(smollm3-tiny): %v", err)
+	}
+	if smol.ModelType != "smollm3" || !smol.TieWordEmbeddings || smol.NormPlacement != NormPre || smol.QKNorm != QKNormNone {
+		t.Fatalf("unexpected smollm3-tiny config: %+v", smol)
+	}
+	wantUseRoPE := []bool{true, true, true, false}
+	for i, lc := range smol.Layers {
+		if lc.SlidingWindow != 0 || lc.UseRoPE != wantUseRoPE[i] || lc.RoPE.Type != "default" || lc.RoPE.Theta != 5000000.0 {
+			t.Fatalf("smollm3 layer %d = %+v, want UseRoPE=%v", i, lc, wantUseRoPE[i])
+		}
+	}
+
+	min3, err := LoadFile(filepath.Join("..", "testdata", "ministral3-tiny", "config.json"))
+	if err != nil {
+		t.Fatalf("LoadFile(ministral3-tiny): %v", err)
+	}
+	if min3.ModelType != "ministral3" || min3.HeadDim != 8 || min3.TieWordEmbeddings ||
+		min3.AttnQueryBeta != 0.2 || min3.AttnQueryOrigPos != 8 || min3.QKNorm != QKNormNone {
+		t.Fatalf("unexpected ministral3-tiny config: %+v", min3)
+	}
+	for i, lc := range min3.Layers {
+		r := lc.RoPE
+		if lc.SlidingWindow != 0 || !lc.UseRoPE || r.Type != "yarn" || r.Theta != 1000000.0 ||
+			r.Factor != 4.0 || r.OrigMaxPos != 8 || r.BetaFast != 32.0 || r.BetaSlow != 1.0 ||
+			r.MScale != 0.5 || r.MScaleAllDim != 0.8 || r.AttentionFactor != 0 || !r.Truncate {
+			t.Fatalf("ministral3 layer %d = %+v", i, lc)
+		}
+	}
+
+	olmo, err := LoadFile(filepath.Join("..", "testdata", "olmo3-tiny", "config.json"))
+	if err != nil {
+		t.Fatalf("LoadFile(olmo3-tiny): %v", err)
+	}
+	if olmo.ModelType != "olmo3" || olmo.NormPlacement != NormPostOnly || olmo.QKNorm != QKNormWhole ||
+		olmo.NumAttentionHeads != 8 || olmo.NumKeyValueHeads != 8 || olmo.HeadDim != 8 {
+		t.Fatalf("unexpected olmo3-tiny config: %+v", olmo)
+	}
+	for i := range 3 {
+		lc := olmo.Layers[i]
+		if lc.SlidingWindow != 8 || !lc.UseRoPE || lc.RoPE.Type != "default" || lc.RoPE.Theta != 500000.0 {
+			t.Fatalf("olmo3 sliding layer %d = %+v", i, lc)
+		}
+	}
+	full := olmo.Layers[3]
+	if full.SlidingWindow != 0 || !full.UseRoPE || full.RoPE.Type != "yarn" ||
+		full.RoPE.Theta != 500000.0 || full.RoPE.Factor != 4.0 || full.RoPE.OrigMaxPos != 8 ||
+		full.RoPE.AttentionFactor != 1.1 || full.RoPE.BetaFast != 32.0 || full.RoPE.BetaSlow != 1.0 || !full.RoPE.Truncate {
+		t.Fatalf("olmo3 full layer 3 = %+v", full)
+	}
+}
+
+func TestParseC2aVariants(t *testing.T) {
+	t.Parallel()
+
+	// Qwen3: per-head QK-norm, explicit head_dim != hidden_size/num_heads, sliding off by default.
+	q3, err := Parse([]byte(`{
+		"model_type": "qwen3",
+		"vocab_size": 151936,
+		"hidden_size": 1024,
+		"intermediate_size": 3072,
+		"num_hidden_layers": 2,
+		"num_attention_heads": 16,
+		"num_key_value_heads": 8,
+		"head_dim": 128,
+		"rms_norm_eps": 1e-6,
+		"rope_theta": 1000000,
+		"tie_word_embeddings": true,
+		"sliding_window": 4096,
+		"use_sliding_window": false
+	}`))
+	if err != nil {
+		t.Fatalf("Parse(qwen3): %v", err)
+	}
+	if q3.QKNorm != QKNormPerHead || q3.NormPlacement != NormPre || q3.HeadDim != 128 ||
+		!q3.TieWordEmbeddings || q3.AttentionBias || q3.Layers[0].SlidingWindow != 0 {
+		t.Fatalf("unexpected qwen3 config: %+v", q3)
+	}
+
+	// SmolLM3: omitted no_rope_layers derives from no_rope_layer_interval (default 4); tie_word_embeddings defaults true.
+	smol, err := Parse([]byte(`{
+		"model_type": "smollm3",
+		"vocab_size": 128,
+		"hidden_size": 32,
+		"intermediate_size": 64,
+		"num_hidden_layers": 5,
+		"num_attention_heads": 4,
+		"num_key_value_heads": 2
+	}`))
+	if err != nil {
+		t.Fatalf("Parse(smollm3 defaults): %v", err)
+	}
+	if !smol.TieWordEmbeddings || smol.RopeTheta != 2000000.0 {
+		t.Fatalf("unexpected smollm3 defaults: %+v", smol)
+	}
+	wantUse := []bool{true, true, true, false, true}
+	for i, w := range wantUse {
+		if smol.Layers[i].UseRoPE != w {
+			t.Fatalf("smollm3 default layer %d UseRoPE=%v, want %v", i, smol.Layers[i].UseRoPE, w)
+		}
+	}
+
+	// Olmo3 legacy rope_scaling format applies YaRN to full_attention only, keeping sliding_attention default.
+	olmoLegacy, err := Parse([]byte(`{
+		"model_type": "olmo3",
+		"vocab_size": 128,
+		"hidden_size": 32,
+		"intermediate_size": 64,
+		"num_hidden_layers": 4,
+		"num_attention_heads": 4,
+		"sliding_window": 8,
+		"rope_theta": 500000.0,
+		"rope_scaling": {
+			"rope_type": "yarn",
+			"factor": 4.0,
+			"original_max_position_embeddings": 8,
+			"attention_factor": 1.1
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("Parse(olmo3 legacy): %v", err)
+	}
+	if olmoLegacy.Layers[0].SlidingWindow != 8 || olmoLegacy.Layers[0].RoPE.Type != "default" ||
+		olmoLegacy.Layers[3].SlidingWindow != 0 || olmoLegacy.Layers[3].RoPE.Type != "yarn" ||
+		olmoLegacy.Layers[3].RoPE.AttentionFactor != 1.1 {
+		t.Fatalf("unexpected olmo3 legacy layers: %+v", olmoLegacy.Layers)
 	}
 }
