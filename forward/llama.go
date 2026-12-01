@@ -255,28 +255,25 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 		x[pos] = row
 	}
 
-	qs := make([][]float64, seqLen)
-	ks := make([][]float64, seqLen)
-	vs := make([][]float64, seqLen)
-
 	totalLayers := len(m.layers)
 	for l := range m.layers {
 		layer := &m.layers[l]
 
 		// Pre-attention norm, QKV projections, and RoPE.
+		normed := make([][]float64, seqLen)
 		for pos := range seqLen {
-			normed := rmsNorm(x[pos], layer.inputNorm, m.cfg.RMSNormEps)
-			q := linear(normed, layer.qWeight, layer.qBias, qDim, hSize)
-			k := linear(normed, layer.kWeight, layer.kBias, kvDim, hSize)
-			v := linear(normed, layer.vWeight, layer.vBias, kvDim, hSize)
-			applyRoPE(q, nHeads, headDim, pos, m.invFreq)
-			applyRoPE(k, nKV, headDim, pos, m.invFreq)
-			qs[pos] = q
-			ks[pos] = k
-			vs[pos] = v
+			normed[pos] = rmsNorm(x[pos], layer.inputNorm, m.cfg.RMSNormEps)
+		}
+		qs := linearBatch(normed, layer.qWeight, layer.qBias, qDim, hSize)
+		ks := linearBatch(normed, layer.kWeight, layer.kBias, kvDim, hSize)
+		vs := linearBatch(normed, layer.vWeight, layer.vBias, kvDim, hSize)
+		for pos := range seqLen {
+			applyRoPE(qs[pos], nHeads, headDim, pos, m.invFreq)
+			applyRoPE(ks[pos], nKV, headDim, pos, m.invFreq)
 		}
 
 		// Causal grouped-query attention, output projection, and residual add.
+		attnOuts := make([][]float64, seqLen)
 		for pos := range seqLen {
 			attnOut := make([]float64, qDim)
 			scores := make([]float64, pos+1)
@@ -297,24 +294,33 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 					}
 				}
 			}
-			proj := linear(attnOut, layer.oWeight, layer.oBias, hSize, qDim)
+			attnOuts[pos] = attnOut
+		}
+		projs := linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, qDim)
+		for pos := range seqLen {
 			for i := range hSize {
-				x[pos][i] += proj[i]
+				x[pos][i] += projs[pos][i]
 			}
 		}
 
 		// Post-attention norm, SwiGLU MLP, and residual add.
 		for pos := range seqLen {
-			normed := rmsNorm(x[pos], layer.postAttnNorm, m.cfg.RMSNormEps)
-			gate := linear(normed, layer.gateWeight, nil, inter, hSize)
-			up := linear(normed, layer.upWeight, nil, inter, hSize)
+			normed[pos] = rmsNorm(x[pos], layer.postAttnNorm, m.cfg.RMSNormEps)
+		}
+		gates := linearBatch(normed, layer.gateWeight, nil, inter, hSize)
+		ups := linearBatch(normed, layer.upWeight, nil, inter, hSize)
+		mids := make([][]float64, seqLen)
+		for pos := range seqLen {
 			mid := make([]float64, inter)
 			for i := range inter {
-				mid[i] = silu(gate[i]) * up[i]
+				mid[i] = silu(gates[pos][i]) * ups[pos][i]
 			}
-			down := linear(mid, layer.downWeight, nil, hSize, inter)
+			mids[pos] = mid
+		}
+		downs := linearBatch(mids, layer.downWeight, nil, hSize, inter)
+		for pos := range seqLen {
 			for i := range hSize {
-				x[pos][i] += down[i]
+				x[pos][i] += downs[pos][i]
 			}
 		}
 

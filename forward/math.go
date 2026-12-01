@@ -22,24 +22,56 @@ func rmsNorm(x, w []float64, eps float64) []float64 {
 	return y
 }
 
-// linear computes y = x * W^T + bias for row-major W of shape [outDim, inDim],
-// splitting output rows into contiguous blocks across runtime.GOMAXPROCS(0)
-// workers. Each output element is accumulated sequentially in index order, so
-// the result is bit-identical to linearSerial. bias may be nil.
+// linear computes y = x * W^T + bias for a single input vector. bias may be nil.
 func linear(x []float64, w safetensors.View, bias []float64, outDim, inDim int) []float64 {
-	return linearParallel(x, w, bias, outDim, inDim, runtime.GOMAXPROCS(0))
+	return linearBatch([][]float64{x}, w, bias, outDim, inDim)[0]
 }
 
-func linearParallel(x []float64, w safetensors.View, bias []float64, outDim, inDim, workers int) []float64 {
-	if outDim == 0 {
-		return []float64{}
+// linearBatch computes y[pos] = xs[pos] * W^T + bias for every position in xs
+// and row-major W of shape [outDim, inDim], splitting output rows into
+// contiguous blocks across runtime.GOMAXPROCS(0) workers. Each weight row is
+// decoded once into a worker's buffer and dotted against every input vector in
+// sequential index order, so each output element is bit-identical to a
+// per-position serial matvec. bias may be nil.
+func linearBatch(xs [][]float64, w safetensors.View, bias []float64, outDim, inDim int) [][]float64 {
+	return linearBatchParallel(xs, w, bias, outDim, inDim, runtime.GOMAXPROCS(0))
+}
+
+func linearBatchParallel(xs [][]float64, w safetensors.View, bias []float64, outDim, inDim, workers int) [][]float64 {
+	seqLen := len(xs)
+	ys := make([][]float64, seqLen)
+	for pos := range seqLen {
+		ys[pos] = make([]float64, outDim)
 	}
+	if seqLen == 0 || outDim == 0 {
+		return ys
+	}
+
+	runRows := func(start, end int) {
+		rowBuf := make([]float64, inDim)
+		for r := start; r < end; r++ {
+			if err := w.DecodeFloat64(rowBuf, r*inDim); err != nil {
+				panic(err)
+			}
+			for pos, x := range xs {
+				var sum float64
+				for c := range inDim {
+					sum += rowBuf[c] * x[c]
+				}
+				if bias != nil {
+					sum += bias[r]
+				}
+				ys[pos][r] = sum
+			}
+		}
+	}
+
 	if workers <= 1 || outDim == 1 {
-		return linearSerial(x, w, bias, outDim, inDim)
+		runRows(0, outDim)
+		return ys
 	}
 	workers = min(workers, outDim)
 
-	y := make([]float64, outDim)
 	base := outDim / workers
 	rem := outDim % workers
 
@@ -54,46 +86,12 @@ func linearParallel(x []float64, w safetensors.View, bias []float64, outDim, inD
 		end := start + n
 		go func(start, end int) {
 			defer wg.Done()
-			rowBuf := make([]float64, inDim)
-			for r := start; r < end; r++ {
-				if err := w.DecodeFloat64(rowBuf, r*inDim); err != nil {
-					panic(err)
-				}
-				var sum float64
-				for c := range inDim {
-					sum += rowBuf[c] * x[c]
-				}
-				if bias != nil {
-					sum += bias[r]
-				}
-				y[r] = sum
-			}
+			runRows(start, end)
 		}(start, end)
 		start = end
 	}
 	wg.Wait()
-	return y
-}
-
-// linearSerial computes y = x * W^T + bias sequentially, converting one weight
-// row at a time into a reusable float64 buffer. bias may be nil.
-func linearSerial(x []float64, w safetensors.View, bias []float64, outDim, inDim int) []float64 {
-	y := make([]float64, outDim)
-	rowBuf := make([]float64, inDim)
-	for r := range outDim {
-		if err := w.DecodeFloat64(rowBuf, r*inDim); err != nil {
-			panic(err)
-		}
-		var sum float64
-		for c := range inDim {
-			sum += rowBuf[c] * x[c]
-		}
-		if bias != nil {
-			sum += bias[r]
-		}
-		y[r] = sum
-	}
-	return y
+	return ys
 }
 
 // ropeInvFreq returns the half-width inverse frequencies theta^(-2i/headDim).

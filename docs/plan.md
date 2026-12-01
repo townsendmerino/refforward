@@ -67,9 +67,9 @@ saved in `f32`. When generating an HF anchor golden on CPU:
      bytes and convert one row at a time into a reusable `float64` buffer during matvec
      (`BF16`/`F16`/`F32` → `float64` is exact); embedding lookup converts only the rows for
      the tokens used.
-  2. **Row-parallel matvec.** `linear` splits output rows into contiguous blocks across
-     `runtime.GOMAXPROCS(0)` workers, each owning its row buffer, while keeping every dot
-     product a single sequential sum in index order.
+  2. **Row-parallel batched matmul.** `linearBatch` splits output rows into contiguous blocks
+     across `runtime.GOMAXPROCS(0)` workers, decoding each weight row once into a worker's
+     buffer and dotting it against every sequence position in sequential index order.
   3. **Read-only memory mapping.** On darwin and linux, safetensors files are mapped read-only
      with `syscall.Mmap` (falling back to reading into memory elsewhere) so tensor views point
      directly into the mapping and the OS pages weights on demand.
