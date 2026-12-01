@@ -54,3 +54,22 @@ saved in `f32`. When generating an HF anchor golden on CPU:
   (e.g., 14B–80B models where HF runs in `bf16` or streamed/offloaded). For those, anchor
   the architecture's math tightly on a tiny `f32` fixture first, and treat the real `bf16`
   golden as a looser scale/weight-wiring gate.
+
+## Deliberate choices
+
+- **No KV cache.** Each greedy continuation step re-runs the full sequence from position 0,
+  matching the Python oracles (`use_cache=False`). A KV cache would save roughly `n_new`× the
+  work, but adds mutable cross-step state that a reference implementation should not carry.
+  Revisit only if golden generation time becomes a real constraint.
+- **Bit-identical memory and speed choices.** To run real multi-GB checkpoints without changing
+  any output bit (guarded by the pinned SHA-256 bit-identity test):
+  1. **On-the-fly dtype conversion.** Weight matrices stay in their stored `BF16`/`F16`/`F32`
+     bytes and convert one row at a time into a reusable `float64` buffer during matvec
+     (`BF16`/`F16`/`F32` → `float64` is exact); embedding lookup converts only the rows for
+     the tokens used.
+  2. **Row-parallel matvec.** `linear` splits output rows into contiguous blocks across
+     `runtime.GOMAXPROCS(0)` workers, each owning its row buffer, while keeping every dot
+     product a single sequential sum in index order.
+  3. **Read-only memory mapping.** On darwin and linux, safetensors files are mapped read-only
+     with `syscall.Mmap` (falling back to reading into memory elsewhere) so tensor views point
+     directly into the mapping and the OS pages weights on demand.

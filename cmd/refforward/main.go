@@ -27,20 +27,22 @@ type Golden struct {
 }
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := run(os.Args[1:], os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "refforward: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+func run(args []string, stderr io.Writer) (err error) {
 	fs := flag.NewFlagSet("refforward", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	ckpt := fs.String("ckpt", "", "checkpoint directory containing config.json and safetensors")
 	promptFlag := fs.String("prompt-ids", "", "comma-separated prompt token IDs (e.g. 2,7,42)")
 	nNew := fs.Int("n-new", 0, "number of greedy continuation tokens to generate")
 	outPath := fs.String("out", "", "output golden JSON path")
 	gz := fs.Bool("gz", false, "gzip-compress output (appends .gz if -out does not end in .gz)")
 	note := fs.String("note", "", "optional note stored in the golden JSON")
+	verbose := fs.Bool("v", false, "print per-layer progress to stderr")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -67,8 +69,26 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load checkpoint: %w", err)
 	}
+	defer func() {
+		if cerr := model.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("close checkpoint: %w", cerr)
+		}
+	}()
 
-	lastLogits, cont, err := model.GreedyContinue(promptIDs, *nNew)
+	progress := func(p forward.Progress) {
+		switch p.Kind {
+		case forward.ProgressLayer:
+			if *verbose {
+				fmt.Fprintf(stderr, "  step %d of %d  layer %d/%d  %.2fs\n",
+					p.Step, p.TotalSteps, p.Layer, p.TotalLayers, p.Elapsed.Seconds())
+			}
+		case forward.ProgressStep:
+			fmt.Fprintf(stderr, "step %d of %d  seq=%d  %.2fs\n",
+				p.Step, p.TotalSteps, p.SeqLen, p.Elapsed.Seconds())
+		}
+	}
+
+	lastLogits, cont, err := model.GreedyContinueWithProgress(promptIDs, *nNew, progress)
 	if err != nil {
 		return fmt.Errorf("forward: %w", err)
 	}
@@ -95,7 +115,7 @@ func run(args []string) error {
 	if err := writeGolden(dest, *gz, golden); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "wrote %s  argmax=%d  continuation=%v\n", dest, golden.Argmax, golden.ContinuationIDs)
+	fmt.Fprintf(stderr, "wrote %s  argmax=%d  continuation=%v\n", dest, golden.Argmax, golden.ContinuationIDs)
 	return nil
 }
 

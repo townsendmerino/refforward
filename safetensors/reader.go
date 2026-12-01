@@ -1,5 +1,6 @@
 // Package safetensors reads single-file and sharded Hugging Face safetensors
-// checkpoints into float64 slices, validating header structure and byte ranges.
+// checkpoints, validating header structure and byte ranges and exposing zero-copy
+// views over raw tensor bytes as well as float64 decoding.
 package safetensors
 
 import (
@@ -7,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"os"
@@ -31,6 +31,70 @@ type Meta struct {
 	Shape []int
 }
 
+// View is a read-only view over a tensor's raw bytes in its stored dtype.
+// Its backing memory is owned by the Store and remains valid until Store.Close.
+type View struct {
+	Name  string
+	DType string
+	Shape []int
+	Raw   []byte
+}
+
+// DecodeFloat64 decodes len(dst) elements starting at element index elemOffset
+// into dst. Only F32, BF16, and F16 views are supported.
+func (v View) DecodeFloat64(dst []float64, elemOffset int) error {
+	elemBytes, ok := floatDTypeSize(v.DType)
+	if !ok {
+		return fmt.Errorf("tensor %q: unsupported dtype %q (want F32, BF16, or F16)", v.Name, v.DType)
+	}
+	if elemOffset < 0 {
+		return fmt.Errorf("tensor %q: negative element offset %d", v.Name, elemOffset)
+	}
+	if elemOffset > math.MaxInt/elemBytes || len(dst) > math.MaxInt/elemBytes {
+		return fmt.Errorf("tensor %q: decode range overflows int", v.Name)
+	}
+	byteStart := elemOffset * elemBytes
+	byteLen := len(dst) * elemBytes
+	if byteStart > len(v.Raw) || byteLen > len(v.Raw)-byteStart {
+		return fmt.Errorf("tensor %q: decode range [%d, %d) exceeds %d raw bytes", v.Name, byteStart, byteStart+byteLen, len(v.Raw))
+	}
+	raw := v.Raw[byteStart : byteStart+byteLen]
+	switch v.DType {
+	case "F32":
+		for i := range dst {
+			bits := binary.LittleEndian.Uint32(raw[i*4 : i*4+4])
+			dst[i] = F32ToFloat64(bits)
+		}
+	case "BF16":
+		for i := range dst {
+			bits := binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
+			dst[i] = BF16ToFloat64(bits)
+		}
+	case "F16":
+		for i := range dst {
+			bits := binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
+			dst[i] = F16ToFloat64(bits)
+		}
+	}
+	return nil
+}
+
+// Float64 decodes the entire view into a newly allocated float64 slice.
+func (v View) Float64() ([]float64, error) {
+	elemBytes, ok := floatDTypeSize(v.DType)
+	if !ok {
+		return nil, fmt.Errorf("tensor %q: unsupported dtype %q (want F32, BF16, or F16)", v.Name, v.DType)
+	}
+	if len(v.Raw)%elemBytes != 0 {
+		return nil, fmt.Errorf("tensor %q: raw byte length %d not divisible by %d", v.Name, len(v.Raw), elemBytes)
+	}
+	data := make([]float64, len(v.Raw)/elemBytes)
+	if err := v.DecodeFloat64(data, 0); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // Tensor holds a named tensor decoded to row-major float64 values.
 type Tensor struct {
 	Name  string
@@ -40,18 +104,22 @@ type Tensor struct {
 }
 
 type tensorEntry struct {
-	shardPath  string
-	dataOrigin int64
-	dtype      string
-	shape      []int
-	start      uint64
-	end        uint64
-	numElems   int
+	dtype string
+	shape []int
+	raw   []byte
 }
 
-// Store indexes one or more validated safetensors files.
+type mappedFile struct {
+	data   []byte
+	mapped bool
+}
+
+// Store indexes one or more validated safetensors files. Call Close when done
+// to unmap any memory-mapped files.
 type Store struct {
 	tensors map[string]tensorEntry
+	files   []mappedFile
+	closed  bool
 }
 
 // OpenDir opens a checkpoint directory containing either a sharded index
@@ -68,11 +136,21 @@ func OpenDir(dir string) (*Store, error) {
 
 // OpenFile opens and validates a single safetensors file.
 func OpenFile(path string) (*Store, error) {
-	entries, err := parseHeader(path)
+	data, mapped, err := mapFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return &Store{tensors: entries}, nil
+	entries, err := parseHeader(path, data)
+	if err != nil {
+		if mapped {
+			_ = unmapFile(data)
+		}
+		return nil, err
+	}
+	return &Store{
+		tensors: entries,
+		files:   []mappedFile{{data: data, mapped: mapped}},
+	}, nil
 }
 
 type indexFile struct {
@@ -103,13 +181,26 @@ func openSharded(dir, indexPath string) (*Store, error) {
 		shardNames[shard] = struct{}{}
 	}
 
+	store := &Store{}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = store.Close()
+		}
+	}()
+
 	shardEntries := make(map[string]map[string]tensorEntry, len(shardNames))
 	for _, shard := range slices.Sorted(maps.Keys(shardNames)) {
 		shardPath, err := safeShardPath(absDir, shard)
 		if err != nil {
 			return nil, fmt.Errorf("%s: shard %q: %w", indexPath, shard, err)
 		}
-		entries, err := parseHeader(shardPath)
+		data, mapped, err := mapFile(shardPath)
+		if err != nil {
+			return nil, err
+		}
+		store.files = append(store.files, mappedFile{data: data, mapped: mapped})
+		entries, err := parseHeader(shardPath, data)
 		if err != nil {
 			return nil, err
 		}
@@ -125,7 +216,9 @@ func openSharded(dir, indexPath string) (*Store, error) {
 		}
 		combined[name] = entry
 	}
-	return &Store{tensors: combined}, nil
+	store.tensors = combined
+	ok = true
+	return store, nil
 }
 
 func safeShardPath(absDir, shard string) (string, error) {
@@ -146,27 +239,13 @@ type rawTensorHeader struct {
 	DataOffsets []uint64 `json:"data_offsets"`
 }
 
-func parseHeader(path string) (map[string]tensorEntry, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
-	}
-	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat %s: %w", path, err)
-	}
-	fileSize := info.Size()
+func parseHeader(path string, data []byte) (map[string]tensorEntry, error) {
+	fileSize := len(data)
 	if fileSize < 8 {
 		return nil, fmt.Errorf("%s: file too small (%d bytes)", path, fileSize)
 	}
 
-	var lenBuf [8]byte
-	if _, err := io.ReadFull(f, lenBuf[:]); err != nil {
-		return nil, fmt.Errorf("%s: read header length: %w", path, err)
-	}
-	headerLen := binary.LittleEndian.Uint64(lenBuf[:])
+	headerLen := binary.LittleEndian.Uint64(data[:8])
 	if headerLen == 0 {
 		return nil, fmt.Errorf("%s: empty header", path)
 	}
@@ -178,15 +257,10 @@ func parseHeader(path string) (map[string]tensorEntry, error) {
 		return nil, fmt.Errorf("%s: header length %d exceeds file size %d", path, headerLen, fileSize)
 	}
 	payloadLen := dataLen - headerLen
-	dataOrigin := int64(8 + headerLen)
-
-	headerBytes := make([]byte, headerLen)
-	if _, err := io.ReadFull(f, headerBytes); err != nil {
-		return nil, fmt.Errorf("%s: read header: %w", path, err)
-	}
+	dataOrigin := 8 + headerLen
 
 	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(headerBytes, &rawMap); err != nil {
+	if err := json.Unmarshal(data[8:dataOrigin], &rawMap); err != nil {
 		return nil, fmt.Errorf("%s: parse header JSON: %w", path, err)
 	}
 	if rawMap == nil {
@@ -229,17 +303,30 @@ func parseHeader(path string) (map[string]tensorEntry, error) {
 			return nil, fmt.Errorf("%s: tensor %q: byte range %d != dtype %s x shape %v (%d bytes)", path, name, end-start, h.DType, h.Shape, wantBytes)
 		}
 
+		absStart := dataOrigin + start
+		absEnd := dataOrigin + end
+		if absEnd > uint64(len(data)) {
+			return nil, fmt.Errorf("%s: tensor %q: byte range [%d, %d) exceeds file size %d", path, name, absStart, absEnd, len(data))
+		}
+
 		entries[name] = tensorEntry{
-			shardPath:  path,
-			dataOrigin: dataOrigin,
-			dtype:      h.DType,
-			shape:      h.Shape,
-			start:      start,
-			end:        end,
-			numElems:   numElems,
+			dtype: h.DType,
+			shape: h.Shape,
+			raw:   data[absStart:absEnd:absEnd],
 		}
 	}
 	return entries, nil
+}
+
+func floatDTypeSize(dtype string) (int, bool) {
+	switch dtype {
+	case "F32":
+		return 4, true
+	case "BF16", "F16":
+		return 2, true
+	default:
+		return 0, false
+	}
 }
 
 func dtypeSize(dtype string) (int, bool) {
@@ -294,55 +381,57 @@ func (s *Store) Meta(name string) (Meta, bool) {
 	return Meta{DType: e.dtype, Shape: slices.Clone(e.shape)}, true
 }
 
-// Read decodes the named tensor (F32, BF16, or F16) into float64 values.
-func (s *Store) Read(name string) (Tensor, error) {
+// Close releases any memory mappings held by the Store. Calling Close more than
+// once is a no-op. Any Views obtained from the Store must not be used after Close.
+func (s *Store) Close() error {
+	if s == nil || s.closed {
+		return nil
+	}
+	s.closed = true
+	s.tensors = nil
+	var firstErr error
+	for _, f := range s.files {
+		if f.mapped {
+			if err := unmapFile(f.data); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	s.files = nil
+	return firstErr
+}
+
+// View returns a zero-copy view over the named tensor's raw bytes.
+func (s *Store) View(name string) (View, error) {
+	if s.closed {
+		return View{}, fmt.Errorf("store is closed")
+	}
 	e, ok := s.tensors[name]
 	if !ok {
-		return Tensor{}, fmt.Errorf("tensor %q not found", name)
+		return View{}, fmt.Errorf("tensor %q not found", name)
 	}
-	switch e.dtype {
-	case "F32", "BF16", "F16":
-	default:
-		return Tensor{}, fmt.Errorf("tensor %q: unsupported dtype %q (want F32, BF16, or F16)", name, e.dtype)
-	}
-
-	raw := make([]byte, e.end-e.start)
-	if len(raw) > 0 {
-		f, err := os.Open(e.shardPath)
-		if err != nil {
-			return Tensor{}, fmt.Errorf("open %s: %w", e.shardPath, err)
-		}
-		defer f.Close()
-
-		offset := e.dataOrigin + int64(e.start)
-		if _, err := f.ReadAt(raw, offset); err != nil {
-			return Tensor{}, fmt.Errorf("read %q from %s: %w", name, e.shardPath, err)
-		}
-	}
-
-	data := make([]float64, e.numElems)
-	switch e.dtype {
-	case "F32":
-		for i := range e.numElems {
-			bits := binary.LittleEndian.Uint32(raw[i*4 : i*4+4])
-			data[i] = F32ToFloat64(bits)
-		}
-	case "BF16":
-		for i := range e.numElems {
-			bits := binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
-			data[i] = BF16ToFloat64(bits)
-		}
-	case "F16":
-		for i := range e.numElems {
-			bits := binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
-			data[i] = F16ToFloat64(bits)
-		}
-	}
-
-	return Tensor{
+	return View{
 		Name:  name,
 		DType: e.dtype,
 		Shape: slices.Clone(e.shape),
+		Raw:   e.raw,
+	}, nil
+}
+
+// Read decodes the named tensor (F32, BF16, or F16) into float64 values.
+func (s *Store) Read(name string) (Tensor, error) {
+	v, err := s.View(name)
+	if err != nil {
+		return Tensor{}, err
+	}
+	data, err := v.Float64()
+	if err != nil {
+		return Tensor{}, err
+	}
+	return Tensor{
+		Name:  v.Name,
+		DType: v.DType,
+		Shape: v.Shape,
 		Data:  data,
 	}, nil
 }

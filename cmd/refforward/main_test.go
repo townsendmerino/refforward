@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -25,15 +27,22 @@ func TestCLIWritesJSONAndGzip(t *testing.T) {
 	dir := t.TempDir()
 	ckpt := filepath.Join("..", "..", "testdata", "llama-tiny")
 
-	// Plain JSON output.
+	// Plain JSON output (default progress: per step, no per-layer lines).
 	outJSON := filepath.Join(dir, "golden.json")
+	var stderrPlain bytes.Buffer
 	if err := run([]string{
 		"-ckpt", ckpt,
 		"-prompt-ids", "2,7,42,100,5,200,13,88",
 		"-n-new", "6",
 		"-out", outJSON,
-	}); err != nil {
+	}, &stderrPlain); err != nil {
 		t.Fatalf("run(plain): %v", err)
+	}
+	if !strings.Contains(stderrPlain.String(), "step 1 of 6") || !strings.Contains(stderrPlain.String(), "step 6 of 6") {
+		t.Fatalf("expected step progress on stderr, got:\n%s", stderrPlain.String())
+	}
+	if strings.Contains(stderrPlain.String(), "layer ") {
+		t.Fatalf("did not expect per-layer progress without -v, got:\n%s", stderrPlain.String())
 	}
 	gotRaw, err := os.ReadFile(outJSON)
 	if err != nil {
@@ -48,16 +57,21 @@ func TestCLIWritesJSONAndGzip(t *testing.T) {
 		t.Fatalf("plain golden mismatch: argmax=%d (want %d), cont=%v (want %v)", got.Argmax, want.Argmax, got.ContinuationIDs, want.ContinuationIDs)
 	}
 
-	// Gzipped output (-gz appends .gz when absent).
+	// Gzipped output with -v (-gz appends .gz when absent; -v prints per-layer progress).
 	outBase := filepath.Join(dir, "compressed.json")
+	var stderrVerbose bytes.Buffer
 	if err := run([]string{
 		"-ckpt", ckpt,
 		"-prompt-ids", "2,7,42,100,5,200,13,88",
 		"-n-new", "6",
 		"-out", outBase,
 		"-gz",
-	}); err != nil {
+		"-v",
+	}, &stderrVerbose); err != nil {
 		t.Fatalf("run(gz): %v", err)
+	}
+	if !strings.Contains(stderrVerbose.String(), "layer 1/4") || !strings.Contains(stderrVerbose.String(), "layer 4/4") {
+		t.Fatalf("expected per-layer progress with -v, got:\n%s", stderrVerbose.String())
 	}
 	f, err := os.Open(outBase + ".gz")
 	if err != nil {

@@ -7,38 +7,67 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/townsendmerino/refforward/config"
 	"github.com/townsendmerino/refforward/safetensors"
 )
 
+// ProgressKind identifies the granularity of a Progress event.
+type ProgressKind int
+
+const (
+	// ProgressLayer is emitted after each transformer layer completes.
+	ProgressLayer ProgressKind = iota
+	// ProgressStep is emitted after each full-sequence forward pass completes.
+	ProgressStep
+)
+
+// Progress describes forward-pass progress reported to an optional callback.
+type Progress struct {
+	Kind        ProgressKind
+	Step        int           // 1-based forward pass index
+	TotalSteps  int           // total forward passes in this call
+	Layer       int           // 1-based layer index
+	TotalLayers int           // total layers in the model
+	SeqLen      int           // sequence length of the current forward pass
+	Elapsed     time.Duration // elapsed time since the call began
+}
+
+// ProgressFunc is an optional callback invoked as forward passes progress.
+type ProgressFunc func(Progress)
+
 type llamaLayer struct {
 	inputNorm    []float64
-	qWeight      []float64
+	qWeight      safetensors.View
 	qBias        []float64
-	kWeight      []float64
+	kWeight      safetensors.View
 	kBias        []float64
-	vWeight      []float64
+	vWeight      safetensors.View
 	vBias        []float64
-	oWeight      []float64
+	oWeight      safetensors.View
 	oBias        []float64
 	postAttnNorm []float64
-	gateWeight   []float64
-	upWeight     []float64
-	downWeight   []float64
+	gateWeight   safetensors.View
+	upWeight     safetensors.View
+	downWeight   safetensors.View
 }
 
-// Model holds a loaded Llama-cluster checkpoint in float64.
+// Model holds a loaded Llama-cluster checkpoint with weight matrices backed by
+// raw safetensors views and small 1D vectors (norms, biases) decoded to float64.
 type Model struct {
 	cfg         config.Llama
-	embedTokens []float64
+	store       *safetensors.Store
+	embedTokens safetensors.View
 	layers      []llamaLayer
 	finalNorm   []float64
-	lmHead      []float64
+	lmHead      safetensors.View
 	invFreq     []float64
+	closed      bool // weight views point into unmapped memory once set
 }
 
-// Load reads config.json and safetensors weights from dir into float64.
+// Load reads config.json and opens safetensors weights from dir.
+// Call Close when done to release memory mappings.
 func Load(dir string) (*Model, error) {
 	cfg, err := config.LoadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
@@ -48,11 +77,25 @@ func Load(dir string) (*Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadFromStore(cfg, store)
+	m, err := loadFromStore(cfg, store)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// Close releases the underlying safetensors store and any memory mappings.
+func (m *Model) Close() error {
+	if m == nil || m.store == nil {
+		return nil
+	}
+	m.closed = true
+	return m.store.Close()
 }
 
 func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
-	embed, err := readTensor(store, "model.embed_tokens.weight", cfg.VocabSize, cfg.HiddenSize)
+	embed, err := viewTensor(store, "model.embed_tokens.weight", cfg.VocabSize, cfg.HiddenSize)
 	if err != nil {
 		return nil, err
 	}
@@ -68,16 +111,16 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		if l.inputNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if l.qWeight, err = readTensor(store, pfx+"self_attn.q_proj.weight", qDim, cfg.HiddenSize); err != nil {
+		if l.qWeight, err = viewTensor(store, pfx+"self_attn.q_proj.weight", qDim, cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if l.kWeight, err = readTensor(store, pfx+"self_attn.k_proj.weight", kvDim, cfg.HiddenSize); err != nil {
+		if l.kWeight, err = viewTensor(store, pfx+"self_attn.k_proj.weight", kvDim, cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if l.vWeight, err = readTensor(store, pfx+"self_attn.v_proj.weight", kvDim, cfg.HiddenSize); err != nil {
+		if l.vWeight, err = viewTensor(store, pfx+"self_attn.v_proj.weight", kvDim, cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if l.oWeight, err = readTensor(store, pfx+"self_attn.o_proj.weight", cfg.HiddenSize, qDim); err != nil {
+		if l.oWeight, err = viewTensor(store, pfx+"self_attn.o_proj.weight", cfg.HiddenSize, qDim); err != nil {
 			return nil, err
 		}
 
@@ -102,13 +145,13 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		if l.postAttnNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if l.gateWeight, err = readTensor(store, pfx+"mlp.gate_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
+		if l.gateWeight, err = viewTensor(store, pfx+"mlp.gate_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if l.upWeight, err = readTensor(store, pfx+"mlp.up_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
+		if l.upWeight, err = viewTensor(store, pfx+"mlp.up_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
 			return nil, err
 		}
-		if l.downWeight, err = readTensor(store, pfx+"mlp.down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize); err != nil {
+		if l.downWeight, err = viewTensor(store, pfx+"mlp.down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize); err != nil {
 			return nil, err
 		}
 	}
@@ -120,7 +163,7 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 
 	lmHead := embed
 	if !cfg.TieWordEmbeddings {
-		lmHead, err = readTensor(store, "lm_head.weight", cfg.VocabSize, cfg.HiddenSize)
+		lmHead, err = viewTensor(store, "lm_head.weight", cfg.VocabSize, cfg.HiddenSize)
 		if err != nil {
 			return nil, err
 		}
@@ -128,12 +171,29 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 
 	return &Model{
 		cfg:         cfg,
+		store:       store,
 		embedTokens: embed,
 		layers:      layers,
 		finalNorm:   finalNorm,
 		lmHead:      lmHead,
 		invFreq:     ropeInvFreq(cfg.HeadDim, cfg.RopeTheta),
 	}, nil
+}
+
+func viewTensor(store *safetensors.Store, name string, wantShape ...int) (safetensors.View, error) {
+	v, err := store.View(name)
+	if err != nil {
+		return safetensors.View{}, err
+	}
+	switch v.DType {
+	case "F32", "BF16", "F16":
+	default:
+		return safetensors.View{}, fmt.Errorf("tensor %q: unsupported dtype %q (want F32, BF16, or F16)", name, v.DType)
+	}
+	if !slices.Equal(v.Shape, wantShape) {
+		return safetensors.View{}, fmt.Errorf("tensor %q: shape %v != expected %v", name, v.Shape, wantShape)
+	}
+	return v, nil
 }
 
 func readTensor(store *safetensors.Store, name string, wantShape ...int) ([]float64, error) {
@@ -155,6 +215,19 @@ func (m *Model) Config() config.Llama {
 // LastLogits runs a full-sequence causal forward pass on inputIDs and returns
 // the last position's vocabulary logits.
 func (m *Model) LastLogits(inputIDs []int) ([]float64, error) {
+	return m.LastLogitsWithProgress(inputIDs, nil)
+}
+
+// LastLogitsWithProgress is like LastLogits, invoking onProgress (if non-nil)
+// after each layer and once the forward pass completes.
+func (m *Model) LastLogitsWithProgress(inputIDs []int, onProgress ProgressFunc) ([]float64, error) {
+	return m.lastLogits(inputIDs, 1, 1, time.Now(), onProgress)
+}
+
+func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
+	if m.closed {
+		return nil, fmt.Errorf("model is closed")
+	}
 	if len(inputIDs) == 0 {
 		return nil, fmt.Errorf("inputIDs must be non-empty")
 	}
@@ -169,19 +242,24 @@ func (m *Model) LastLogits(inputIDs []int) ([]float64, error) {
 	inter := m.cfg.IntermediateSize
 	scale := 1.0 / math.Sqrt(float64(headDim))
 
-	// Embedding lookup: x[pos] has length HiddenSize.
+	// Embedding lookup: convert only the rows for the tokens used.
 	x := make([][]float64, seqLen)
 	for pos, id := range inputIDs {
 		if id < 0 || id >= m.cfg.VocabSize {
 			return nil, fmt.Errorf("token id %d at pos %d out of vocab range [0, %d)", id, pos, m.cfg.VocabSize)
 		}
-		x[pos] = slices.Clone(m.embedTokens[id*hSize : (id+1)*hSize])
+		row := make([]float64, hSize)
+		if err := m.embedTokens.DecodeFloat64(row, id*hSize); err != nil {
+			return nil, fmt.Errorf("decode embedding row %d: %w", id, err)
+		}
+		x[pos] = row
 	}
 
 	qs := make([][]float64, seqLen)
 	ks := make([][]float64, seqLen)
 	vs := make([][]float64, seqLen)
 
+	totalLayers := len(m.layers)
 	for l := range m.layers {
 		layer := &m.layers[l]
 
@@ -239,19 +317,52 @@ func (m *Model) LastLogits(inputIDs []int) ([]float64, error) {
 				x[pos][i] += down[i]
 			}
 		}
+
+		if onProgress != nil {
+			onProgress(Progress{
+				Kind:        ProgressLayer,
+				Step:        step,
+				TotalSteps:  totalSteps,
+				Layer:       l + 1,
+				TotalLayers: totalLayers,
+				SeqLen:      seqLen,
+				Elapsed:     time.Since(start),
+			})
+		}
 	}
 
 	finalHidden := rmsNorm(x[seqLen-1], m.finalNorm, m.cfg.RMSNormEps)
-	return linear(finalHidden, m.lmHead, nil, m.cfg.VocabSize, hSize), nil
+	logits := linear(finalHidden, m.lmHead, nil, m.cfg.VocabSize, hSize)
+	if onProgress != nil {
+		onProgress(Progress{
+			Kind:        ProgressStep,
+			Step:        step,
+			TotalSteps:  totalSteps,
+			Layer:       totalLayers,
+			TotalLayers: totalLayers,
+			SeqLen:      seqLen,
+			Elapsed:     time.Since(start),
+		})
+	}
+	return logits, nil
 }
 
 // GreedyContinue computes promptIDs' last-position logits and then generates
 // nNew greedy tokens by re-running the full-sequence forward at each step.
 func (m *Model) GreedyContinue(promptIDs []int, nNew int) ([]float64, []int, error) {
+	return m.GreedyContinueWithProgress(promptIDs, nNew, nil)
+}
+
+// GreedyContinueWithProgress is like GreedyContinue, invoking onProgress
+// (if non-nil) after each layer and each forward pass.
+func (m *Model) GreedyContinueWithProgress(promptIDs []int, nNew int, onProgress ProgressFunc) ([]float64, []int, error) {
 	if nNew < 0 {
 		return nil, nil, fmt.Errorf("nNew must be non-negative, got %d", nNew)
 	}
-	lastLogits, err := m.LastLogits(promptIDs)
+	start := time.Now()
+	totalSteps := max(1, nNew)
+
+	lastLogits, err := m.lastLogits(promptIDs, 1, totalSteps, start, onProgress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -265,8 +376,8 @@ func (m *Model) GreedyContinue(promptIDs []int, nNew int) ([]float64, []int, err
 	cont = append(cont, next)
 	cur = append(cur, next)
 
-	for range nNew - 1 {
-		logits, err := m.LastLogits(cur)
+	for step := 2; step <= nNew; step++ {
+		logits, err := m.lastLogits(cur, step, totalSteps, start, onProgress)
 		if err != nil {
 			return nil, nil, err
 		}

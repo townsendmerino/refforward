@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -74,6 +75,7 @@ func TestReadSingleDTypes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenFile(f32): %v", err)
 	}
+	defer st.Close()
 	got, err := st.Read("w")
 	if err != nil {
 		t.Fatalf("Read(w): %v", err)
@@ -88,11 +90,12 @@ func TestReadSingleDTypes(t *testing.T) {
 	writeTestSafetensors(t, bf16Path, []testTensorSpec{
 		{name: "b", dtype: "BF16", shape: []int{3}, raw: u16Bytes(0x3f80, 0xc000, 0x3fc0)},
 	})
-	st, err = OpenFile(bf16Path)
+	stBF16, err := OpenFile(bf16Path)
 	if err != nil {
 		t.Fatalf("OpenFile(bf16): %v", err)
 	}
-	got, err = st.Read("b")
+	defer stBF16.Close()
+	got, err = stBF16.Read("b")
 	if err != nil {
 		t.Fatalf("Read(b): %v", err)
 	}
@@ -106,11 +109,12 @@ func TestReadSingleDTypes(t *testing.T) {
 	writeTestSafetensors(t, f16Path, []testTensorSpec{
 		{name: "h", dtype: "F16", shape: []int{1, 3}, raw: u16Bytes(0x3c00, 0xbc00, 0x3e00)},
 	})
-	st, err = OpenFile(f16Path)
+	stF16, err := OpenFile(f16Path)
 	if err != nil {
 		t.Fatalf("OpenFile(f16): %v", err)
 	}
-	got, err = st.Read("h")
+	defer stF16.Close()
+	got, err = stF16.Read("h")
 	if err != nil {
 		t.Fatalf("Read(h): %v", err)
 	}
@@ -145,6 +149,7 @@ func TestOpenDirSharded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenDir(sharded): %v", err)
 	}
+	defer st.Close()
 	if !slices.Equal(st.Names(), []string{"a", "b"}) {
 		t.Fatalf("Names() = %v, want [a b]", st.Names())
 	}
@@ -216,6 +221,7 @@ func TestMalformedHeadersReturnErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenFile(i64): %v", err)
 	}
+	defer st.Close()
 	if _, err := st.Read("idx"); err == nil {
 		t.Fatalf("Read(I64) succeeded, want unsupported dtype error")
 	}
@@ -231,5 +237,98 @@ func TestMalformedHeadersReturnErrors(t *testing.T) {
 	}
 	if _, err := OpenDir(badDir); err == nil {
 		t.Fatalf("OpenDir with ../ shard succeeded, want error")
+	}
+}
+
+func TestViewDecodeAndClose(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "views.safetensors")
+
+	writeTestSafetensors(t, path, []testTensorSpec{
+		{name: "f32", dtype: "F32", shape: []int{2, 3}, raw: f32Bytes(1, 2, 3, -4, 5.5, 6)},
+		{name: "bf16", dtype: "BF16", shape: []int{2, 2}, raw: u16Bytes(0x3f80, 0x4000, 0xc040, 0x3fc0)}, // 1, 2, -3, 1.5
+		{name: "f16", dtype: "F16", shape: []int{2, 2}, raw: u16Bytes(0x3c00, 0x4000, 0xc200, 0x3e00)},   // 1, 2, -3, 1.5
+		{name: "i64", dtype: "I64", shape: []int{1}, raw: make([]byte, 8)},
+	})
+
+	st, err := OpenFile(path)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		if len(st.files) != 1 || !st.files[0].mapped {
+			t.Fatalf("expected file to be memory-mapped on %s", runtime.GOOS)
+		}
+	}
+
+	// Verify view bounds (cap == len so it cannot extend past its byte range or mapping).
+	vf32, err := st.View("f32")
+	if err != nil {
+		t.Fatalf("View(f32): %v", err)
+	}
+	if len(vf32.Raw) != 24 || cap(vf32.Raw) != 24 {
+		t.Fatalf("f32 Raw len=%d cap=%d, want 24/24", len(vf32.Raw), cap(vf32.Raw))
+	}
+
+	row := make([]float64, 3)
+	if err := vf32.DecodeFloat64(row, 3); err != nil {
+		t.Fatalf("DecodeFloat64(f32 row 1): %v", err)
+	}
+	if !slices.Equal(row, []float64{-4, 5.5, 6}) {
+		t.Fatalf("f32 row 1 = %v, want [-4 5.5 6]", row)
+	}
+	// Out-of-bounds and negative offsets must fail.
+	if err := vf32.DecodeFloat64(row, 4); err == nil {
+		t.Fatalf("DecodeFloat64 past end succeeded, want error")
+	}
+	if err := vf32.DecodeFloat64(row, -1); err == nil {
+		t.Fatalf("DecodeFloat64 negative offset succeeded, want error")
+	}
+
+	vbf16, err := st.View("bf16")
+	if err != nil {
+		t.Fatalf("View(bf16): %v", err)
+	}
+	row2 := make([]float64, 2)
+	if err := vbf16.DecodeFloat64(row2, 2); err != nil {
+		t.Fatalf("DecodeFloat64(bf16 row 1): %v", err)
+	}
+	if !slices.Equal(row2, []float64{-3, 1.5}) {
+		t.Fatalf("bf16 row 1 = %v, want [-3 1.5]", row2)
+	}
+
+	vf16, err := st.View("f16")
+	if err != nil {
+		t.Fatalf("View(f16): %v", err)
+	}
+	if err := vf16.DecodeFloat64(row2, 2); err != nil {
+		t.Fatalf("DecodeFloat64(f16 row 1): %v", err)
+	}
+	if !slices.Equal(row2, []float64{-3, 1.5}) {
+		t.Fatalf("f16 row 1 = %v, want [-3 1.5]", row2)
+	}
+
+	vi64, err := st.View("i64")
+	if err != nil {
+		t.Fatalf("View(i64): %v", err)
+	}
+	if err := vi64.DecodeFloat64(make([]float64, 1), 0); err == nil {
+		t.Fatalf("DecodeFloat64(i64) succeeded, want unsupported dtype error")
+	}
+
+	// Close is idempotent and prevents further View/Read calls.
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close(): %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("second Close(): %v", err)
+	}
+	if _, err := st.View("f32"); err == nil {
+		t.Fatalf("View after Close succeeded, want error")
+	}
+	if _, err := st.Read("f32"); err == nil {
+		t.Fatalf("Read after Close succeeded, want error")
 	}
 }
