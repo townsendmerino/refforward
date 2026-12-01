@@ -332,3 +332,61 @@ func TestViewDecodeAndClose(t *testing.T) {
 		t.Fatalf("Read after Close succeeded, want error")
 	}
 }
+
+func TestViewSliceRows(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "slice.safetensors")
+
+	writeTestSafetensors(t, path, []testTensorSpec{
+		{name: "w", dtype: "F32", shape: []int{4, 2}, raw: f32Bytes(1, 2, 3, 4, 5, 6, 7, 8)},
+		{name: "s", dtype: "F32", shape: []int{}, raw: f32Bytes(9)},
+	})
+
+	st, err := OpenFile(path)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	defer st.Close()
+
+	v, err := st.View("w")
+	if err != nil {
+		t.Fatalf("View(w): %v", err)
+	}
+
+	sub, err := v.SliceRows(1, 3)
+	if err != nil {
+		t.Fatalf("SliceRows(1, 3): %v", err)
+	}
+	if !slices.Equal(sub.Shape, []int{2, 2}) {
+		t.Fatalf("sub.Shape = %v, want [2 2]", sub.Shape)
+	}
+	// Must share backing memory with the parent view (zero-copy) and cap == len.
+	if len(sub.Raw) != 16 || cap(sub.Raw) != 16 {
+		t.Fatalf("sub.Raw len=%d cap=%d, want 16/16", len(sub.Raw), cap(sub.Raw))
+	}
+	if &sub.Raw[0] != &v.Raw[8] {
+		t.Fatalf("SliceRows copied backing bytes: &sub.Raw[0]=%p != &v.Raw[8]=%p", &sub.Raw[0], &v.Raw[8])
+	}
+	got, err := sub.Float64()
+	if err != nil {
+		t.Fatalf("sub.Float64(): %v", err)
+	}
+	if !slices.Equal(got, []float64{3, 4, 5, 6}) {
+		t.Fatalf("sub data = %v, want [3 4 5 6]", got)
+	}
+
+	// Out-of-bounds and scalar slicing must fail.
+	for _, tc := range [][2]int{{-1, 1}, {3, 2}, {0, 5}} {
+		if _, err := v.SliceRows(tc[0], tc[1]); err == nil {
+			t.Errorf("SliceRows(%d, %d) succeeded, want error", tc[0], tc[1])
+		}
+	}
+	vs, err := st.View("s")
+	if err != nil {
+		t.Fatalf("View(s): %v", err)
+	}
+	if _, err := vs.SliceRows(0, 1); err == nil {
+		t.Errorf("SliceRows on scalar succeeded, want error")
+	}
+}

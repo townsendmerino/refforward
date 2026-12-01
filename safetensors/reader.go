@@ -79,6 +79,46 @@ func (v View) DecodeFloat64(dst []float64, elemOffset int) error {
 	return nil
 }
 
+// SliceRows returns a zero-copy sub-view covering leading-axis rows [rowStart, rowEnd).
+// The returned View shares the same backing byte slice (no copy is made).
+func (v View) SliceRows(rowStart, rowEnd int) (View, error) {
+	if len(v.Shape) == 0 {
+		return View{}, fmt.Errorf("tensor %q: cannot slice rows of scalar tensor", v.Name)
+	}
+	rows := v.Shape[0]
+	if rowStart < 0 || rowEnd < rowStart || rowEnd > rows {
+		return View{}, fmt.Errorf("tensor %q: row range [%d, %d) out of bounds for %d rows", v.Name, rowStart, rowEnd, rows)
+	}
+	elemBytes, ok := dtypeSize(v.DType)
+	if !ok {
+		return View{}, fmt.Errorf("tensor %q: unknown dtype %q", v.Name, v.DType)
+	}
+	rowElems, err := shapeElements(v.Shape[1:])
+	if err != nil {
+		return View{}, fmt.Errorf("tensor %q: %w", v.Name, err)
+	}
+	if rowElems > math.MaxInt/elemBytes {
+		return View{}, fmt.Errorf("tensor %q: row byte size overflows int", v.Name)
+	}
+	rowBytes := rowElems * elemBytes
+	if rowBytes > 0 && rowEnd > math.MaxInt/rowBytes {
+		return View{}, fmt.Errorf("tensor %q: row slice byte offset overflows int", v.Name)
+	}
+	byteStart := rowStart * rowBytes
+	byteEnd := rowEnd * rowBytes
+	if byteEnd > len(v.Raw) {
+		return View{}, fmt.Errorf("tensor %q: row range [%d, %d) byte range [%d, %d) exceeds %d raw bytes", v.Name, rowStart, rowEnd, byteStart, byteEnd, len(v.Raw))
+	}
+	subShape := slices.Clone(v.Shape)
+	subShape[0] = rowEnd - rowStart
+	return View{
+		Name:  fmt.Sprintf("%s[%d:%d]", v.Name, rowStart, rowEnd),
+		DType: v.DType,
+		Shape: subShape,
+		Raw:   v.Raw[byteStart:byteEnd:byteEnd],
+	}, nil
+}
+
 // Float64 decodes the entire view into a newly allocated float64 slice.
 func (v View) Float64() ([]float64, error) {
 	elemBytes, ok := floatDTypeSize(v.DType)

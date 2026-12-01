@@ -39,18 +39,18 @@ type ProgressFunc func(Progress)
 
 type llamaLayer struct {
 	inputNorm    []float64
-	qWeight      safetensors.View
+	qWeight      weightMatrix
 	qBias        []float64
-	kWeight      safetensors.View
+	kWeight      weightMatrix
 	kBias        []float64
-	vWeight      safetensors.View
+	vWeight      weightMatrix
 	vBias        []float64
-	oWeight      safetensors.View
+	oWeight      weightMatrix
 	oBias        []float64
 	postAttnNorm []float64
-	gateWeight   safetensors.View
-	upWeight     safetensors.View
-	downWeight   safetensors.View
+	gateWeight   weightMatrix
+	upWeight     weightMatrix
+	downWeight   weightMatrix
 }
 
 // Model holds a loaded Llama-cluster checkpoint with weight matrices backed by
@@ -61,7 +61,7 @@ type Model struct {
 	embedTokens safetensors.View
 	layers      []llamaLayer
 	finalNorm   []float64
-	lmHead      safetensors.View
+	lmHead      weightMatrix
 	invFreq     []float64
 	closed      bool // weight views point into unmapped memory once set
 }
@@ -95,63 +95,30 @@ func (m *Model) Close() error {
 }
 
 func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
-	embed, err := viewTensor(store, "model.embed_tokens.weight", cfg.VocabSize, cfg.HiddenSize)
+	embedName := "model.embed_tokens.weight"
+	lmHeadName := "lm_head.weight"
+	if cfg.ModelType == "internlm2" {
+		embedName = "model.tok_embeddings.weight"
+		lmHeadName = "output.weight"
+	}
+
+	embed, err := viewTensor(store, embedName, cfg.VocabSize, cfg.HiddenSize)
 	if err != nil {
 		return nil, err
 	}
 
-	qDim := cfg.NumAttentionHeads * cfg.HeadDim
-	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
-
 	layers := make([]llamaLayer, cfg.NumHiddenLayers)
 	for i := range cfg.NumHiddenLayers {
 		pfx := fmt.Sprintf("model.layers.%d.", i)
-		l := &layers[i]
-
-		if l.inputNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
-			return nil, err
+		switch cfg.ModelType {
+		case "phi3":
+			err = loadPhi3Layer(cfg, store, pfx, &layers[i])
+		case "internlm2":
+			err = loadInternLM2Layer(cfg, store, pfx, &layers[i])
+		default:
+			err = loadStandardLayer(cfg, store, pfx, &layers[i])
 		}
-		if l.qWeight, err = viewTensor(store, pfx+"self_attn.q_proj.weight", qDim, cfg.HiddenSize); err != nil {
-			return nil, err
-		}
-		if l.kWeight, err = viewTensor(store, pfx+"self_attn.k_proj.weight", kvDim, cfg.HiddenSize); err != nil {
-			return nil, err
-		}
-		if l.vWeight, err = viewTensor(store, pfx+"self_attn.v_proj.weight", kvDim, cfg.HiddenSize); err != nil {
-			return nil, err
-		}
-		if l.oWeight, err = viewTensor(store, pfx+"self_attn.o_proj.weight", cfg.HiddenSize, qDim); err != nil {
-			return nil, err
-		}
-
-		if cfg.AttentionBias {
-			if l.qBias, err = readTensor(store, pfx+"self_attn.q_proj.bias", qDim); err != nil {
-				return nil, err
-			}
-			if l.kBias, err = readTensor(store, pfx+"self_attn.k_proj.bias", kvDim); err != nil {
-				return nil, err
-			}
-			if l.vBias, err = readTensor(store, pfx+"self_attn.v_proj.bias", kvDim); err != nil {
-				return nil, err
-			}
-			// Qwen2 omits o_proj.bias even when QKV biases are present; Llama includes it.
-			if store.Has(pfx + "self_attn.o_proj.bias") {
-				if l.oBias, err = readTensor(store, pfx+"self_attn.o_proj.bias", cfg.HiddenSize); err != nil {
-					return nil, err
-				}
-			}
-		}
-
-		if l.postAttnNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
-			return nil, err
-		}
-		if l.gateWeight, err = viewTensor(store, pfx+"mlp.gate_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
-			return nil, err
-		}
-		if l.upWeight, err = viewTensor(store, pfx+"mlp.up_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
-			return nil, err
-		}
-		if l.downWeight, err = viewTensor(store, pfx+"mlp.down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize); err != nil {
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -161,12 +128,13 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		return nil, err
 	}
 
-	lmHead := embed
+	lmHead := contigMatrix(embed)
 	if !cfg.TieWordEmbeddings {
-		lmHead, err = viewTensor(store, "lm_head.weight", cfg.VocabSize, cfg.HiddenSize)
+		v, err := viewTensor(store, lmHeadName, cfg.VocabSize, cfg.HiddenSize)
 		if err != nil {
 			return nil, err
 		}
+		lmHead = contigMatrix(v)
 	}
 
 	return &Model{
@@ -178,6 +146,180 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		lmHead:      lmHead,
 		invFreq:     ropeInvFreq(cfg.HeadDim, cfg.RopeTheta),
 	}, nil
+}
+
+func loadStandardLayer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
+	qDim := cfg.NumAttentionHeads * cfg.HeadDim
+	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
+	var err error
+
+	if l.inputNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
+		return err
+	}
+	v, err := viewTensor(store, pfx+"self_attn.q_proj.weight", qDim, cfg.HiddenSize)
+	if err != nil {
+		return err
+	}
+	l.qWeight = contigMatrix(v)
+	if v, err = viewTensor(store, pfx+"self_attn.k_proj.weight", kvDim, cfg.HiddenSize); err != nil {
+		return err
+	}
+	l.kWeight = contigMatrix(v)
+	if v, err = viewTensor(store, pfx+"self_attn.v_proj.weight", kvDim, cfg.HiddenSize); err != nil {
+		return err
+	}
+	l.vWeight = contigMatrix(v)
+	if v, err = viewTensor(store, pfx+"self_attn.o_proj.weight", cfg.HiddenSize, qDim); err != nil {
+		return err
+	}
+	l.oWeight = contigMatrix(v)
+
+	if cfg.AttentionBias {
+		if l.qBias, err = readTensor(store, pfx+"self_attn.q_proj.bias", qDim); err != nil {
+			return err
+		}
+		if l.kBias, err = readTensor(store, pfx+"self_attn.k_proj.bias", kvDim); err != nil {
+			return err
+		}
+		if l.vBias, err = readTensor(store, pfx+"self_attn.v_proj.bias", kvDim); err != nil {
+			return err
+		}
+		// Qwen2 omits o_proj.bias even when QKV biases are present; Llama includes it.
+		if store.Has(pfx + "self_attn.o_proj.bias") {
+			if l.oBias, err = readTensor(store, pfx+"self_attn.o_proj.bias", cfg.HiddenSize); err != nil {
+				return err
+			}
+		}
+	}
+
+	if l.postAttnNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
+		return err
+	}
+	if v, err = viewTensor(store, pfx+"mlp.gate_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
+		return err
+	}
+	l.gateWeight = contigMatrix(v)
+	if v, err = viewTensor(store, pfx+"mlp.up_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
+		return err
+	}
+	l.upWeight = contigMatrix(v)
+	if v, err = viewTensor(store, pfx+"mlp.down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize); err != nil {
+		return err
+	}
+	l.downWeight = contigMatrix(v)
+	return nil
+}
+
+// loadPhi3Layer splits Phi-3's fused self_attn.qkv_proj ([Q || K || V]) and
+// mlp.gate_up_proj ([gate || up]) into zero-copy row-range views.
+func loadPhi3Layer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
+	qDim := cfg.NumAttentionHeads * cfg.HeadDim
+	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
+	var err error
+
+	if l.inputNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
+		return err
+	}
+	qkv, err := viewTensor(store, pfx+"self_attn.qkv_proj.weight", qDim+2*kvDim, cfg.HiddenSize)
+	if err != nil {
+		return err
+	}
+	qView, err := qkv.SliceRows(0, qDim)
+	if err != nil {
+		return err
+	}
+	kView, err := qkv.SliceRows(qDim, qDim+kvDim)
+	if err != nil {
+		return err
+	}
+	vView, err := qkv.SliceRows(qDim+kvDim, qDim+2*kvDim)
+	if err != nil {
+		return err
+	}
+	l.qWeight = contigMatrix(qView)
+	l.kWeight = contigMatrix(kView)
+	l.vWeight = contigMatrix(vView)
+
+	oView, err := viewTensor(store, pfx+"self_attn.o_proj.weight", cfg.HiddenSize, qDim)
+	if err != nil {
+		return err
+	}
+	l.oWeight = contigMatrix(oView)
+
+	if l.postAttnNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
+		return err
+	}
+	gateUp, err := viewTensor(store, pfx+"mlp.gate_up_proj.weight", 2*cfg.IntermediateSize, cfg.HiddenSize)
+	if err != nil {
+		return err
+	}
+	gateView, err := gateUp.SliceRows(0, cfg.IntermediateSize)
+	if err != nil {
+		return err
+	}
+	upView, err := gateUp.SliceRows(cfg.IntermediateSize, 2*cfg.IntermediateSize)
+	if err != nil {
+		return err
+	}
+	l.gateWeight = contigMatrix(gateView)
+	l.upWeight = contigMatrix(upView)
+
+	downView, err := viewTensor(store, pfx+"mlp.down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize)
+	if err != nil {
+		return err
+	}
+	l.downWeight = contigMatrix(downView)
+	return nil
+}
+
+// loadInternLM2Layer maps InternLM2's grouped-interleaved attention.wqkv.weight
+// ([Q_g0..Q_g0 K_g0 V_g0 | Q_g1..Q_g1 K_g1 V_g1 | ...]) into zero-copy strided
+// per-matrix views over the single fused tensor.
+func loadInternLM2Layer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
+	qDim := cfg.NumAttentionHeads * cfg.HeadDim
+	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
+	groupSize := cfg.NumAttentionHeads / cfg.NumKeyValueHeads
+	qBlock := groupSize * cfg.HeadDim
+	kvBlock := cfg.HeadDim
+	groupStride := (groupSize + 2) * cfg.HeadDim
+	var err error
+
+	if l.inputNorm, err = readTensor(store, pfx+"attention_norm.weight", cfg.HiddenSize); err != nil {
+		return err
+	}
+	wqkv, err := viewTensor(store, pfx+"attention.wqkv.weight", qDim+2*kvDim, cfg.HiddenSize)
+	if err != nil {
+		return err
+	}
+	l.qWeight = groupedMatrix(wqkv, qBlock, groupStride, 0)
+	l.kWeight = groupedMatrix(wqkv, kvBlock, groupStride, qBlock)
+	l.vWeight = groupedMatrix(wqkv, kvBlock, groupStride, qBlock+kvBlock)
+
+	wo, err := viewTensor(store, pfx+"attention.wo.weight", cfg.HiddenSize, qDim)
+	if err != nil {
+		return err
+	}
+	l.oWeight = contigMatrix(wo)
+
+	if l.postAttnNorm, err = readTensor(store, pfx+"ffn_norm.weight", cfg.HiddenSize); err != nil {
+		return err
+	}
+	w1, err := viewTensor(store, pfx+"feed_forward.w1.weight", cfg.IntermediateSize, cfg.HiddenSize)
+	if err != nil {
+		return err
+	}
+	l.gateWeight = contigMatrix(w1)
+	w3, err := viewTensor(store, pfx+"feed_forward.w3.weight", cfg.IntermediateSize, cfg.HiddenSize)
+	if err != nil {
+		return err
+	}
+	l.upWeight = contigMatrix(w3)
+	w2, err := viewTensor(store, pfx+"feed_forward.w2.weight", cfg.HiddenSize, cfg.IntermediateSize)
+	if err != nil {
+		return err
+	}
+	l.downWeight = contigMatrix(w2)
+	return nil
 }
 
 func viewTensor(store *safetensors.Store, name string, wantShape ...int) (safetensors.View, error) {
@@ -232,6 +374,9 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 		return nil, fmt.Errorf("inputIDs must be non-empty")
 	}
 	seqLen := len(inputIDs)
+	if m.cfg.RopeType == "dynamic" && seqLen > m.cfg.MaxPositionEmbeddings {
+		return nil, fmt.Errorf("dynamic NTK RoPE for seq_len=%d > max_position_embeddings=%d is not implemented", seqLen, m.cfg.MaxPositionEmbeddings)
+	}
 	hSize := m.cfg.HiddenSize
 	nHeads := m.cfg.NumAttentionHeads
 	nKV := m.cfg.NumKeyValueHeads
@@ -241,6 +386,9 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 	groupSize := nHeads / nKV
 	inter := m.cfg.IntermediateSize
 	scale := 1.0 / math.Sqrt(float64(headDim))
+	if m.cfg.AttentionScale > 0 {
+		scale = m.cfg.AttentionScale
+	}
 
 	// Embedding lookup: convert only the rows for the tokens used.
 	x := make([][]float64, seqLen)
@@ -251,6 +399,11 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 		row := make([]float64, hSize)
 		if err := m.embedTokens.DecodeFloat64(row, id*hSize); err != nil {
 			return nil, fmt.Errorf("decode embedding row %d: %w", id, err)
+		}
+		if s := m.cfg.EmbeddingMultiplier; s != 0 && s != 1.0 {
+			for i := range row {
+				row[i] *= s
+			}
 		}
 		x[pos] = row
 	}
@@ -297,9 +450,17 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 			attnOuts[pos] = attnOut
 		}
 		projs := linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, qDim)
-		for pos := range seqLen {
-			for i := range hSize {
-				x[pos][i] += projs[pos][i]
+		if s := m.cfg.ResidualMultiplier; s != 0 && s != 1.0 {
+			for pos := range seqLen {
+				for i := range hSize {
+					x[pos][i] += projs[pos][i] * s
+				}
+			}
+		} else {
+			for pos := range seqLen {
+				for i := range hSize {
+					x[pos][i] += projs[pos][i]
+				}
 			}
 		}
 
@@ -318,9 +479,17 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 			mids[pos] = mid
 		}
 		downs := linearBatch(mids, layer.downWeight, nil, hSize, inter)
-		for pos := range seqLen {
-			for i := range hSize {
-				x[pos][i] += downs[pos][i]
+		if s := m.cfg.ResidualMultiplier; s != 0 && s != 1.0 {
+			for pos := range seqLen {
+				for i := range hSize {
+					x[pos][i] += downs[pos][i] * s
+				}
+			}
+		} else {
+			for pos := range seqLen {
+				for i := range hSize {
+					x[pos][i] += downs[pos][i]
+				}
 			}
 		}
 
@@ -339,6 +508,11 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 
 	finalHidden := rmsNorm(x[seqLen-1], m.finalNorm, m.cfg.RMSNormEps)
 	logits := linear(finalHidden, m.lmHead, nil, m.cfg.VocabSize, hSize)
+	if s := m.cfg.LogitsScaling; s != 0 && s != 1.0 {
+		for i := range logits {
+			logits[i] /= s
+		}
+	}
 	if onProgress != nil {
 		onProgress(Progress{
 			Kind:        ProgressStep,

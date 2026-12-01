@@ -6,53 +6,74 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 )
 
 // Llama holds the resolved hyperparameters for a Llama-cluster causal decoder
-// (llama, qwen2, or mistral without sliding window).
+// (llama, qwen2, mistral without sliding window, phi3, internlm2, internlm3,
+// or dense granite).
 type Llama struct {
-	ModelType         string
-	VocabSize         int
-	HiddenSize        int
-	NumHiddenLayers   int
-	NumAttentionHeads int
-	NumKeyValueHeads  int
-	HeadDim           int
-	IntermediateSize  int
-	RMSNormEps        float64
-	RopeTheta         float64
-	TieWordEmbeddings bool
-	AttentionBias     bool
+	ModelType             string
+	VocabSize             int
+	HiddenSize            int
+	NumHiddenLayers       int
+	NumAttentionHeads     int
+	NumKeyValueHeads      int
+	HeadDim               int
+	IntermediateSize      int
+	MaxPositionEmbeddings int
+	RMSNormEps            float64
+	RopeTheta             float64
+	RopeType              string
+	TieWordEmbeddings     bool
+	AttentionBias         bool
+
+	// Optional Granite scalar multipliers. Non-granite models leave
+	// EmbeddingMultiplier, ResidualMultiplier, and LogitsScaling at 1.0 and
+	// AttentionScale at 0 (meaning standard 1/sqrt(HeadDim)).
+	EmbeddingMultiplier float64
+	AttentionScale      float64
+	ResidualMultiplier  float64
+	LogitsScaling       float64
 }
 
 type rawLlamaConfig struct {
-	ModelType           string      `json:"model_type"`
-	VocabSize           int         `json:"vocab_size"`
-	HiddenSize          int         `json:"hidden_size"`
-	NumHiddenLayers     int         `json:"num_hidden_layers"`
-	NumAttentionHeads   int         `json:"num_attention_heads"`
-	NumKeyValueHeads    int         `json:"num_key_value_heads"`
-	HeadDim             int         `json:"head_dim"`
-	IntermediateSize    int         `json:"intermediate_size"`
-	RMSNormEps          *float64    `json:"rms_norm_eps"`
-	RopeTheta           *float64    `json:"rope_theta"`
-	RopeScaling         *rawRopeCfg `json:"rope_scaling"`
-	RopeParameters      *rawRopeCfg `json:"rope_parameters"`
-	PartialRotaryFactor *float64    `json:"partial_rotary_factor"`
-	TieWordEmbeddings   *bool       `json:"tie_word_embeddings"`
-	AttentionBias       *bool       `json:"attention_bias"`
-	MLPBias             bool        `json:"mlp_bias"`
-	HiddenAct           string      `json:"hidden_act"`
-	SlidingWindow       *int        `json:"sliding_window"`
-	UseSlidingWindow    *bool       `json:"use_sliding_window"`
+	ModelType             string      `json:"model_type"`
+	VocabSize             int         `json:"vocab_size"`
+	HiddenSize            int         `json:"hidden_size"`
+	NumHiddenLayers       int         `json:"num_hidden_layers"`
+	NumAttentionHeads     int         `json:"num_attention_heads"`
+	NumKeyValueHeads      int         `json:"num_key_value_heads"`
+	HeadDim               int         `json:"head_dim"`
+	IntermediateSize      int         `json:"intermediate_size"`
+	MaxPositionEmbeddings int         `json:"max_position_embeddings"`
+	RMSNormEps            *float64    `json:"rms_norm_eps"`
+	RopeTheta             *float64    `json:"rope_theta"`
+	RopeScaling           *rawRopeCfg `json:"rope_scaling"`
+	RopeParameters        *rawRopeCfg `json:"rope_parameters"`
+	PartialRotaryFactor   *float64    `json:"partial_rotary_factor"`
+	TieWordEmbeddings     *bool       `json:"tie_word_embeddings"`
+	AttentionBias         *bool       `json:"attention_bias"`
+	Bias                  *bool       `json:"bias"`
+	MLPBias               bool        `json:"mlp_bias"`
+	HiddenAct             string      `json:"hidden_act"`
+	SlidingWindow         *int        `json:"sliding_window"`
+	UseSlidingWindow      *bool       `json:"use_sliding_window"`
+	EmbeddingMultiplier   *float64    `json:"embedding_multiplier"`
+	AttentionMultiplier   *float64    `json:"attention_multiplier"`
+	ResidualMultiplier    *float64    `json:"residual_multiplier"`
+	LogitsScaling         *float64    `json:"logits_scaling"`
 }
 
 type rawRopeCfg struct {
-	RopeType            string   `json:"rope_type"`
-	Type                string   `json:"type"`
-	RopeTheta           *float64 `json:"rope_theta"`
-	PartialRotaryFactor *float64 `json:"partial_rotary_factor"`
+	RopeType            string    `json:"rope_type"`
+	Type                string    `json:"type"`
+	RopeTheta           *float64  `json:"rope_theta"`
+	PartialRotaryFactor *float64  `json:"partial_rotary_factor"`
+	Factor              *float64  `json:"factor"`
+	ShortFactor         []float64 `json:"short_factor"`
+	LongFactor          []float64 `json:"long_factor"`
 }
 
 // LoadFile reads and parses a Hugging Face config.json from disk.
@@ -76,13 +97,13 @@ func Parse(data []byte) (Llama, error) {
 	}
 
 	switch raw.ModelType {
-	case "llama", "qwen2", "mistral":
+	case "llama", "qwen2", "mistral", "phi3", "internlm2", "internlm3", "granite":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, mistral)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, mistral, phi3, internlm2, internlm3, granite)", raw.ModelType)
 	}
 
 	// Qwen2 configs carry sliding_window even when it is off; HF applies it only when
-	// use_sliding_window is true (default false). Mistral has no such switch.
+	// use_sliding_window is true (default false). Other families have no such switch.
 	slidingOff := raw.ModelType == "qwen2" && (raw.UseSlidingWindow == nil || !*raw.UseSlidingWindow)
 	if raw.SlidingWindow != nil && *raw.SlidingWindow > 0 && !slidingOff {
 		return Llama{}, fmt.Errorf("sliding_window=%d is not implemented", *raw.SlidingWindow)
@@ -92,6 +113,9 @@ func Parse(data []byte) (Llama, error) {
 	}
 	if raw.MLPBias {
 		return Llama{}, fmt.Errorf("mlp_bias=true is not implemented")
+	}
+	if raw.Bias != nil && *raw.Bias {
+		return Llama{}, fmt.Errorf("bias=true is not implemented")
 	}
 
 	if raw.VocabSize <= 0 {
@@ -137,50 +161,128 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, fmt.Errorf("rms_norm_eps must be positive, got %g", eps)
 	}
 
-	ropeTheta, err := resolveRoPE(&raw)
+	ropeType, ropeTheta, err := resolveRoPE(&raw)
 	if err != nil {
 		return Llama{}, err
 	}
 
-	// Hugging Face defaults: qwen2 carries QKV bias unless disabled; llama/mistral do not.
+	// Hugging Face defaults: qwen2 carries QKV bias unless disabled; the other C1
+	// families do not. Fused QKV families (phi3, internlm2) do not implement bias.
 	attnBias := raw.ModelType == "qwen2"
 	if raw.AttentionBias != nil {
 		attnBias = *raw.AttentionBias
 	}
+	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2") {
+		return Llama{}, fmt.Errorf("attention_bias=true is not implemented for %s", raw.ModelType)
+	}
 
-	// Hugging Face defaults: mistral leaves embeddings untied; llama/qwen2 default to tied.
-	tieEmbed := raw.ModelType != "mistral"
+	// Hugging Face defaults: llama and qwen2 default to tied embeddings; mistral,
+	// phi3, internlm2, internlm3, and granite default to untied.
+	var tieEmbed bool
+	switch raw.ModelType {
+	case "llama", "qwen2":
+		tieEmbed = true
+	default:
+		tieEmbed = false
+	}
 	if raw.TieWordEmbeddings != nil {
 		tieEmbed = *raw.TieWordEmbeddings
 	}
 
+	embMul, attnScale, residMul, logitsScale, err := resolveGraniteScalars(&raw)
+	if err != nil {
+		return Llama{}, err
+	}
+
 	return Llama{
-		ModelType:         raw.ModelType,
-		VocabSize:         raw.VocabSize,
-		HiddenSize:        raw.HiddenSize,
-		NumHiddenLayers:   raw.NumHiddenLayers,
-		NumAttentionHeads: raw.NumAttentionHeads,
-		NumKeyValueHeads:  kvHeads,
-		HeadDim:           headDim,
-		IntermediateSize:  raw.IntermediateSize,
-		RMSNormEps:        eps,
-		RopeTheta:         ropeTheta,
-		TieWordEmbeddings: tieEmbed,
-		AttentionBias:     attnBias,
+		ModelType:             raw.ModelType,
+		VocabSize:             raw.VocabSize,
+		HiddenSize:            raw.HiddenSize,
+		NumHiddenLayers:       raw.NumHiddenLayers,
+		NumAttentionHeads:     raw.NumAttentionHeads,
+		NumKeyValueHeads:      kvHeads,
+		HeadDim:               headDim,
+		IntermediateSize:      raw.IntermediateSize,
+		MaxPositionEmbeddings: raw.MaxPositionEmbeddings,
+		RMSNormEps:            eps,
+		RopeTheta:             ropeTheta,
+		RopeType:              ropeType,
+		TieWordEmbeddings:     tieEmbed,
+		AttentionBias:         attnBias,
+		EmbeddingMultiplier:   embMul,
+		AttentionScale:        attnScale,
+		ResidualMultiplier:    residMul,
+		LogitsScaling:         logitsScale,
 	}, nil
 }
 
-func resolveRoPE(raw *rawLlamaConfig) (float64, error) {
-	if raw.PartialRotaryFactor != nil && *raw.PartialRotaryFactor != 1.0 {
-		return 0, fmt.Errorf("partial_rotary_factor=%g is not implemented", *raw.PartialRotaryFactor)
+func resolveGraniteScalars(raw *rawLlamaConfig) (embMul, attnScale, residMul, logitsScale float64, err error) {
+	if raw.ModelType != "granite" {
+		if raw.EmbeddingMultiplier != nil {
+			return 0, 0, 0, 0, fmt.Errorf("embedding_multiplier is only implemented for granite, not %q", raw.ModelType)
+		}
+		if raw.AttentionMultiplier != nil {
+			return 0, 0, 0, 0, fmt.Errorf("attention_multiplier is only implemented for granite, not %q", raw.ModelType)
+		}
+		if raw.ResidualMultiplier != nil {
+			return 0, 0, 0, 0, fmt.Errorf("residual_multiplier is only implemented for granite, not %q", raw.ModelType)
+		}
+		if raw.LogitsScaling != nil {
+			return 0, 0, 0, 0, fmt.Errorf("logits_scaling is only implemented for granite, not %q", raw.ModelType)
+		}
+		return 1.0, 0, 1.0, 1.0, nil
 	}
 
-	if err := checkRopeKind("rope_scaling", raw.RopeScaling); err != nil {
-		return 0, err
+	embMul = 1.0
+	if raw.EmbeddingMultiplier != nil {
+		embMul = *raw.EmbeddingMultiplier
 	}
-	if err := checkRopeKind("rope_parameters", raw.RopeParameters); err != nil {
-		return 0, err
+	attnScale = 1.0
+	if raw.AttentionMultiplier != nil {
+		attnScale = *raw.AttentionMultiplier
 	}
+	residMul = 1.0
+	if raw.ResidualMultiplier != nil {
+		residMul = *raw.ResidualMultiplier
+	}
+	logitsScale = 1.0
+	if raw.LogitsScaling != nil {
+		logitsScale = *raw.LogitsScaling
+	}
+
+	for _, sc := range []struct {
+		name string
+		val  float64
+	}{
+		{"embedding_multiplier", embMul},
+		{"attention_multiplier", attnScale},
+		{"residual_multiplier", residMul},
+		{"logits_scaling", logitsScale},
+	} {
+		if math.IsNaN(sc.val) || math.IsInf(sc.val, 0) || sc.val <= 0 {
+			return 0, 0, 0, 0, fmt.Errorf("%s must be a positive finite number, got %g", sc.name, sc.val)
+		}
+	}
+	return embMul, attnScale, residMul, logitsScale, nil
+}
+
+func resolveRoPE(raw *rawLlamaConfig) (string, float64, error) {
+	if raw.PartialRotaryFactor != nil && *raw.PartialRotaryFactor != 1.0 {
+		return "", 0, fmt.Errorf("partial_rotary_factor=%g is not implemented", *raw.PartialRotaryFactor)
+	}
+
+	kindScaling, err := checkRopeKind("rope_scaling", raw.RopeScaling, raw.MaxPositionEmbeddings)
+	if err != nil {
+		return "", 0, err
+	}
+	kindParams, err := checkRopeKind("rope_parameters", raw.RopeParameters, raw.MaxPositionEmbeddings)
+	if err != nil {
+		return "", 0, err
+	}
+	if kindScaling != "" && kindParams != "" && kindScaling != kindParams {
+		return "", 0, fmt.Errorf("conflicting rope_scaling kind %q and rope_parameters kind %q", kindScaling, kindParams)
+	}
+	ropeType := cmp.Or(kindParams, kindScaling, "default")
 
 	theta := 10000.0
 	if raw.RopeTheta != nil {
@@ -188,26 +290,46 @@ func resolveRoPE(raw *rawLlamaConfig) (float64, error) {
 	}
 	if raw.RopeParameters != nil && raw.RopeParameters.RopeTheta != nil {
 		if raw.RopeTheta != nil && *raw.RopeTheta != *raw.RopeParameters.RopeTheta {
-			return 0, fmt.Errorf("conflicting rope_theta (%g) and rope_parameters.rope_theta (%g)", *raw.RopeTheta, *raw.RopeParameters.RopeTheta)
+			return "", 0, fmt.Errorf("conflicting rope_theta (%g) and rope_parameters.rope_theta (%g)", *raw.RopeTheta, *raw.RopeParameters.RopeTheta)
 		}
 		theta = *raw.RopeParameters.RopeTheta
 	}
-	if theta <= 0 {
-		return 0, fmt.Errorf("rope_theta must be positive, got %g", theta)
+	if raw.RopeScaling != nil && raw.RopeScaling.RopeTheta != nil {
+		if (raw.RopeTheta != nil && *raw.RopeTheta != *raw.RopeScaling.RopeTheta) ||
+			(raw.RopeParameters != nil && raw.RopeParameters.RopeTheta != nil && *raw.RopeParameters.RopeTheta != *raw.RopeScaling.RopeTheta) {
+			return "", 0, fmt.Errorf("conflicting rope_theta (%g) and rope_scaling.rope_theta (%g)", theta, *raw.RopeScaling.RopeTheta)
+		}
+		theta = *raw.RopeScaling.RopeTheta
 	}
-	return theta, nil
+	if math.IsNaN(theta) || math.IsInf(theta, 0) || theta <= 0 {
+		return "", 0, fmt.Errorf("rope_theta must be positive, got %g", theta)
+	}
+	return ropeType, theta, nil
 }
 
-func checkRopeKind(field string, rc *rawRopeCfg) error {
+func checkRopeKind(field string, rc *rawRopeCfg, maxPos int) (string, error) {
 	if rc == nil {
-		return nil
+		return "", nil
 	}
 	if rc.PartialRotaryFactor != nil && *rc.PartialRotaryFactor != 1.0 {
-		return fmt.Errorf("%s.partial_rotary_factor=%g is not implemented", field, *rc.PartialRotaryFactor)
+		return "", fmt.Errorf("%s.partial_rotary_factor=%g is not implemented", field, *rc.PartialRotaryFactor)
+	}
+	if len(rc.ShortFactor) > 0 || len(rc.LongFactor) > 0 {
+		return "", fmt.Errorf("%s longrope short_factor/long_factor is not implemented", field)
 	}
 	kind := cmp.Or(rc.RopeType, rc.Type)
-	if kind != "" && kind != "default" {
-		return fmt.Errorf("%s kind %q is not implemented", field, kind)
+	switch kind {
+	case "", "default":
+		return kind, nil
+	case "dynamic":
+		if maxPos <= 0 {
+			return "", fmt.Errorf("%s kind %q requires positive max_position_embeddings, got %d", field, kind, maxPos)
+		}
+		if rc.Factor == nil || math.IsNaN(*rc.Factor) || math.IsInf(*rc.Factor, 0) || *rc.Factor <= 0 {
+			return "", fmt.Errorf("%s kind %q requires positive factor", field, kind)
+		}
+		return kind, nil
+	default:
+		return "", fmt.Errorf("%s kind %q is not implemented", field, kind)
 	}
-	return nil
 }

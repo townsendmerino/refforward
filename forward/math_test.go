@@ -148,8 +148,8 @@ func TestLinearBatchBitIdentical(t *testing.T) {
 			for pos, x := range xs {
 				want[pos] = linearSerial(x, w, bias, tc.outDim, tc.inDim)
 			}
-			gotExplicit := linearBatchParallel(xs, w, bias, tc.outDim, tc.inDim, tc.workers)
-			gotDefault := linearBatch(xs, w, bias, tc.outDim, tc.inDim)
+			gotExplicit := linearBatchParallel(xs, contigMatrix(w), bias, tc.outDim, tc.inDim, tc.workers)
+			gotDefault := linearBatch(xs, contigMatrix(w), bias, tc.outDim, tc.inDim)
 
 			if len(gotExplicit) != len(want) || len(gotDefault) != len(want) {
 				t.Fatalf("batch length mismatch: explicit=%d default=%d want=%d", len(gotExplicit), len(gotDefault), len(want))
@@ -169,7 +169,7 @@ func TestLinearBatchBitIdentical(t *testing.T) {
 				}
 			}
 			if tc.seqLen == 1 {
-				gotSingle := linear(xs[0], w, bias, tc.outDim, tc.inDim)
+				gotSingle := linear(xs[0], contigMatrix(w), bias, tc.outDim, tc.inDim)
 				if len(gotSingle) != len(want[0]) {
 					t.Fatalf("linear length mismatch: got=%d want=%d", len(gotSingle), len(want[0]))
 				}

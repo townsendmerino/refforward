@@ -22,8 +22,41 @@ func rmsNorm(x, w []float64, eps float64) []float64 {
 	return y
 }
 
+// weightMatrix is a zero-copy 2D row view over a safetensors.View.
+// When blockRows == 0, logical row r maps directly to row r of view.
+// When blockRows > 0, logical rows are read in contiguous blocks of blockRows
+// separated by strideRows starting at groupOffset within each group (used for
+// InternLM2's grouped-interleaved attention.wqkv.weight).
+type weightMatrix struct {
+	view        safetensors.View
+	blockRows   int
+	strideRows  int
+	groupOffset int
+}
+
+func contigMatrix(v safetensors.View) weightMatrix {
+	return weightMatrix{view: v}
+}
+
+func groupedMatrix(v safetensors.View, blockRows, strideRows, groupOffset int) weightMatrix {
+	return weightMatrix{
+		view:        v,
+		blockRows:   blockRows,
+		strideRows:  strideRows,
+		groupOffset: groupOffset,
+	}
+}
+
+func (m weightMatrix) decodeRow(dst []float64, r, inDim int) error {
+	srcRow := r
+	if m.blockRows > 0 {
+		srcRow = (r/m.blockRows)*m.strideRows + m.groupOffset + (r % m.blockRows)
+	}
+	return m.view.DecodeFloat64(dst, srcRow*inDim)
+}
+
 // linear computes y = x * W^T + bias for a single input vector. bias may be nil.
-func linear(x []float64, w safetensors.View, bias []float64, outDim, inDim int) []float64 {
+func linear(x []float64, w weightMatrix, bias []float64, outDim, inDim int) []float64 {
 	return linearBatch([][]float64{x}, w, bias, outDim, inDim)[0]
 }
 
@@ -33,11 +66,11 @@ func linear(x []float64, w safetensors.View, bias []float64, outDim, inDim int) 
 // decoded once into a worker's buffer and dotted against every input vector in
 // sequential index order, so each output element is bit-identical to a
 // per-position serial matvec. bias may be nil.
-func linearBatch(xs [][]float64, w safetensors.View, bias []float64, outDim, inDim int) [][]float64 {
+func linearBatch(xs [][]float64, w weightMatrix, bias []float64, outDim, inDim int) [][]float64 {
 	return linearBatchParallel(xs, w, bias, outDim, inDim, runtime.GOMAXPROCS(0))
 }
 
-func linearBatchParallel(xs [][]float64, w safetensors.View, bias []float64, outDim, inDim, workers int) [][]float64 {
+func linearBatchParallel(xs [][]float64, w weightMatrix, bias []float64, outDim, inDim, workers int) [][]float64 {
 	seqLen := len(xs)
 	ys := make([][]float64, seqLen)
 	for pos := range seqLen {
@@ -50,7 +83,7 @@ func linearBatchParallel(xs [][]float64, w safetensors.View, bias []float64, out
 	runRows := func(start, end int) {
 		rowBuf := make([]float64, inDim)
 		for r := start; r < end; r++ {
-			if err := w.DecodeFloat64(rowBuf, r*inDim); err != nil {
+			if err := w.decodeRow(rowBuf, r, inDim); err != nil {
 				panic(err)
 			}
 			for pos, x := range xs {

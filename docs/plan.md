@@ -31,11 +31,13 @@ per architecture.
   window), guarded by boundary tests, reader/dtype unit tests, and anchored against the
   committed `testdata/llama-tiny/` checkpoint and `testdata/llama_tiny_text_golden.json`.
 - **Phase 2 — Expand by cluster.** Add reusable primitives and architecture families in
-  ascending cost order from `docs/phase0-clusters.md`: dense GQA variants (QK-norm,
-  sliding window, NoPE, YaRN, partial/M-RoPE), plain MoE, bidirectional encoders (BERT /
-  RoBERTa / Nomic / GTE), Gemma 1–4, classic LayerNorm/parallel blocks (GPT-2, Cohere),
-  MLA (DeepSeek / Kimi), hybrid recurrent/SSM (LFM2, Mamba-2, DeltaNet, KDA), and vision /
-  audio towers. Each family ships with its own HF anchor golden.
+  ascending cost order from `docs/phase0-clusters.md`: C1 remainder (`phi3`, `internlm2`,
+  `internlm3`, dense `granite` — done and anchored alongside `llama`, `qwen2`, and
+  non-windowed `mistral`), dense GQA variants (QK-norm, sliding window, NoPE, YaRN,
+  partial/M-RoPE), plain MoE, bidirectional encoders (BERT / RoBERTa / Nomic / GTE),
+  Gemma 1–4, classic LayerNorm/parallel blocks (GPT-2, Cohere), MLA (DeepSeek / Kimi),
+  hybrid recurrent/SSM (LFM2, Mamba-2, DeltaNet, KDA), and vision / audio towers. Each
+  family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.
