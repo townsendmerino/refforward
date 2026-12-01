@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,7 +24,8 @@ func TestLoadLlamaTinyFixture(t *testing.T) {
 func TestParseLlamaClusterVariants(t *testing.T) {
 	t.Parallel()
 
-	// Qwen2 defaults: attention_bias=true, tie_word_embeddings=true, derived head_dim.
+	// Qwen2 defaults: attention_bias=true, tie_word_embeddings=false (HF's Qwen2Config
+	// default), derived head_dim.
 	qwen2JSON := `{
 		"model_type": "qwen2",
 		"vocab_size": 1000,
@@ -39,7 +41,7 @@ func TestParseLlamaClusterVariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse(qwen2): %v", err)
 	}
-	if q2.HeadDim != 16 || !q2.AttentionBias || !q2.TieWordEmbeddings || q2.RopeTheta != 1000000.0 {
+	if q2.HeadDim != 16 || !q2.AttentionBias || q2.TieWordEmbeddings || q2.RopeTheta != 1000000.0 {
 		t.Fatalf("qwen2 = %+v", q2)
 	}
 
@@ -73,7 +75,7 @@ func TestLoadC1Fixtures(t *testing.T) {
 		phi3.NumHiddenLayers != 3 || phi3.NumAttentionHeads != 4 || phi3.NumKeyValueHeads != 2 ||
 		phi3.HeadDim != 16 || phi3.IntermediateSize != 128 || phi3.RMSNormEps != 1e-5 ||
 		phi3.RopeTheta != 10000.0 || phi3.RopeType != "default" || phi3.TieWordEmbeddings ||
-		phi3.AttentionBias || phi3.AttentionScale != 0 {
+		phi3.AttentionBias || phi3.AttentionScale != 1.0/math.Sqrt(float64(phi3.HeadDim)) {
 		t.Fatalf("unexpected phi3 config: %+v", phi3)
 	}
 

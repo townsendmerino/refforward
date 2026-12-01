@@ -1,10 +1,19 @@
-// Package forward runs naive float64 reference forward passes over Hugging Face
-// checkpoints loaded through refforward's own config and safetensors packages.
+// Package forward is a reference implementation of the Llama-family decoder
+// forward pass, in float64 and plain loops, over Hugging Face checkpoints.
+//
+// It exists to be trusted, not to be fast: each step is written the way a paper or
+// the Hugging Face modeling code states it, so a reader can check it line by line,
+// and it shares no code with any engine it is used to check. Weights stay in their
+// stored dtype (F32, BF16 or F16) and are converted to float64 a row at a time, which
+// is exact, so the only rounding is float64 arithmetic.
+//
+// Supported families are those config.Parse accepts. They differ only in tensor
+// names and layout, which the load functions map onto one llamaLayer, and in
+// granite's scalar multipliers, which the forward applies for every family.
 package forward
 
 import (
 	"fmt"
-	"math"
 	"path/filepath"
 	"slices"
 	"time"
@@ -37,6 +46,8 @@ type Progress struct {
 // ProgressFunc is an optional callback invoked as forward passes progress.
 type ProgressFunc func(Progress)
 
+// llamaLayer holds one decoder layer's weights in the common Llama shape. Biases are
+// nil when the family has none. Matrices are views into the checkpoint, never copies.
 type llamaLayer struct {
 	inputNorm    []float64
 	qWeight      weightMatrix
@@ -94,6 +105,8 @@ func (m *Model) Close() error {
 	return m.store.Close()
 }
 
+// loadFromStore builds a Model from an open store, checking every tensor's shape
+// against cfg. On error the caller still owns store and must close it.
 func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 	embedName := "model.embed_tokens.weight"
 	lmHeadName := "lm_head.weight"
@@ -148,6 +161,9 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 	}, nil
 }
 
+// loadStandardLayer reads a layer stored with Llama's separate tensor names
+// (q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj), which llama,
+// qwen2, mistral, internlm3 and granite all use.
 func loadStandardLayer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
 	qDim := cfg.NumAttentionHeads * cfg.HeadDim
 	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
@@ -272,9 +288,12 @@ func loadPhi3Layer(cfg config.Llama, store *safetensors.Store, pfx string, l *ll
 	return nil
 }
 
-// loadInternLM2Layer maps InternLM2's grouped-interleaved attention.wqkv.weight
-// ([Q_g0..Q_g0 K_g0 V_g0 | Q_g1..Q_g1 K_g1 V_g1 | ...]) into zero-copy strided
-// per-matrix views over the single fused tensor.
+// loadInternLM2Layer reads InternLM2's layout. Its fused attention.wqkv.weight is
+// not [all Q | all K | all V]: rows come in one block per key/value head, each
+// holding that group's groupSize query heads, then its key head, then its value
+// head ([Q_g0... K_g0 V_g0 | Q_g1... K_g1 V_g1 | ...]). Q, K and V are therefore
+// strided views over the fused tensor (see groupedMatrix). The other tensors only
+// differ from Llama's by name: wo, w1 (gate), w3 (up), w2 (down).
 func loadInternLM2Layer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
 	qDim := cfg.NumAttentionHeads * cfg.HeadDim
 	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
@@ -322,6 +341,8 @@ func loadInternLM2Layer(cfg config.Llama, store *safetensors.Store, pfx string, 
 	return nil
 }
 
+// viewTensor returns a zero-copy view of a weight matrix, failing unless it is a
+// float dtype with exactly wantShape.
 func viewTensor(store *safetensors.Store, name string, wantShape ...int) (safetensors.View, error) {
 	v, err := store.View(name)
 	if err != nil {
@@ -338,6 +359,8 @@ func viewTensor(store *safetensors.Store, name string, wantShape ...int) (safete
 	return v, nil
 }
 
+// readTensor decodes a small tensor (a norm weight or a bias) to float64 once at
+// load, failing unless it has exactly wantShape.
 func readTensor(store *safetensors.Store, name string, wantShape ...int) ([]float64, error) {
 	t, err := store.Read(name)
 	if err != nil {
@@ -366,6 +389,20 @@ func (m *Model) LastLogitsWithProgress(inputIDs []int, onProgress ProgressFunc) 
 	return m.lastLogits(inputIDs, 1, 1, time.Now(), onProgress)
 }
 
+// lastLogits runs one full-sequence forward pass and returns the logits for the
+// token that would follow the last input. step and totalSteps only label progress
+// events; start is when the enclosing call began, for their Elapsed field.
+//
+// The pass is the textbook pre-norm decoder, one layer at a time over the whole
+// sequence:
+//
+//	x = embed(ids) * EmbeddingMultiplier
+//	for each layer:
+//	    x += ResidualMultiplier * attention(rmsNorm(x))
+//	    x += ResidualMultiplier * mlp(rmsNorm(x))
+//	logits = lmHead(rmsNorm(x[last])) / LogitsScaling
+//
+// The scalars are 1.0 for every family except granite (see config.Llama).
 func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
 	if m.closed {
 		return nil, fmt.Errorf("model is closed")
@@ -374,24 +411,49 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 		return nil, fmt.Errorf("inputIDs must be non-empty")
 	}
 	seqLen := len(inputIDs)
+	// Dynamic NTK scaling only changes the RoPE base once the sequence outgrows the
+	// trained context, so inside that window it is plain RoPE. Past it, refuse rather
+	// than silently produce unscaled positions.
 	if m.cfg.RopeType == "dynamic" && seqLen > m.cfg.MaxPositionEmbeddings {
 		return nil, fmt.Errorf("dynamic NTK RoPE for seq_len=%d > max_position_embeddings=%d is not implemented", seqLen, m.cfg.MaxPositionEmbeddings)
 	}
-	hSize := m.cfg.HiddenSize
-	nHeads := m.cfg.NumAttentionHeads
-	nKV := m.cfg.NumKeyValueHeads
-	headDim := m.cfg.HeadDim
-	qDim := nHeads * headDim
-	kvDim := nKV * headDim
-	groupSize := nHeads / nKV
-	inter := m.cfg.IntermediateSize
-	scale := 1.0 / math.Sqrt(float64(headDim))
-	if m.cfg.AttentionScale > 0 {
-		scale = m.cfg.AttentionScale
+	emit := func(kind ProgressKind, layer int) {
+		if onProgress != nil {
+			onProgress(Progress{
+				Kind: kind, Step: step, TotalSteps: totalSteps,
+				Layer: layer, TotalLayers: len(m.layers),
+				SeqLen: seqLen, Elapsed: time.Since(start),
+			})
+		}
 	}
 
-	// Embedding lookup: convert only the rows for the tokens used.
-	x := make([][]float64, seqLen)
+	x, err := m.embed(inputIDs)
+	if err != nil {
+		return nil, err
+	}
+	for l := range m.layers {
+		layer := &m.layers[l]
+		addScaled(x, m.attention(layer, m.normAll(x, layer.inputNorm)), m.cfg.ResidualMultiplier)
+		addScaled(x, m.mlp(layer, m.normAll(x, layer.postAttnNorm)), m.cfg.ResidualMultiplier)
+		emit(ProgressLayer, l+1)
+	}
+
+	// Only the last position's logits are needed, so the final norm and the LM head
+	// (the largest matrix in a small model) run on one vector.
+	finalHidden := rmsNorm(x[seqLen-1], m.finalNorm, m.cfg.RMSNormEps)
+	logits := linear(finalHidden, m.lmHead, nil, m.cfg.VocabSize, m.cfg.HiddenSize)
+	for i := range logits {
+		logits[i] /= m.cfg.LogitsScaling
+	}
+	emit(ProgressStep, len(m.layers))
+	return logits, nil
+}
+
+// embed looks up each token's embedding row, decoding only the rows used, and
+// applies EmbeddingMultiplier.
+func (m *Model) embed(inputIDs []int) ([][]float64, error) {
+	hSize := m.cfg.HiddenSize
+	x := make([][]float64, len(inputIDs))
 	for pos, id := range inputIDs {
 		if id < 0 || id >= m.cfg.VocabSize {
 			return nil, fmt.Errorf("token id %d at pos %d out of vocab range [0, %d)", id, pos, m.cfg.VocabSize)
@@ -400,131 +462,97 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 		if err := m.embedTokens.DecodeFloat64(row, id*hSize); err != nil {
 			return nil, fmt.Errorf("decode embedding row %d: %w", id, err)
 		}
-		if s := m.cfg.EmbeddingMultiplier; s != 0 && s != 1.0 {
-			for i := range row {
-				row[i] *= s
-			}
+		for i := range row {
+			row[i] *= m.cfg.EmbeddingMultiplier
 		}
 		x[pos] = row
 	}
+	return x, nil
+}
 
-	totalLayers := len(m.layers)
-	for l := range m.layers {
-		layer := &m.layers[l]
+// normAll applies RMSNorm with weight w to every position, returning new vectors.
+func (m *Model) normAll(x [][]float64, w []float64) [][]float64 {
+	out := make([][]float64, len(x))
+	for pos := range x {
+		out[pos] = rmsNorm(x[pos], w, m.cfg.RMSNormEps)
+	}
+	return out
+}
 
-		// Pre-attention norm, QKV projections, and RoPE.
-		normed := make([][]float64, seqLen)
-		for pos := range seqLen {
-			normed[pos] = rmsNorm(x[pos], layer.inputNorm, m.cfg.RMSNormEps)
-		}
-		qs := linearBatch(normed, layer.qWeight, layer.qBias, qDim, hSize)
-		ks := linearBatch(normed, layer.kWeight, layer.kBias, kvDim, hSize)
-		vs := linearBatch(normed, layer.vWeight, layer.vBias, kvDim, hSize)
-		for pos := range seqLen {
-			applyRoPE(qs[pos], nHeads, headDim, pos, m.invFreq)
-			applyRoPE(ks[pos], nKV, headDim, pos, m.invFreq)
-		}
+// attention is causal grouped-query self-attention over the normed inputs h,
+// returning the output projection for every position.
+//
+// Query head h reads key/value head h/groupSize, so groups of consecutive query
+// heads share one K/V head (groupSize 1 is ordinary multi-head attention). Position
+// pos attends to positions 0..pos only. RoPE rotates queries and keys by their
+// absolute position before the dot products.
+func (m *Model) attention(layer *llamaLayer, h [][]float64) [][]float64 {
+	seqLen := len(h)
+	hSize := m.cfg.HiddenSize
+	nHeads := m.cfg.NumAttentionHeads
+	nKV := m.cfg.NumKeyValueHeads
+	headDim := m.cfg.HeadDim
+	qDim := nHeads * headDim
+	kvDim := nKV * headDim
+	groupSize := nHeads / nKV
 
-		// Causal grouped-query attention, output projection, and residual add.
-		attnOuts := make([][]float64, seqLen)
-		for pos := range seqLen {
-			attnOut := make([]float64, qDim)
-			scores := make([]float64, pos+1)
-			for h := range nHeads {
-				kvHead := h / groupSize
-				qHead := qs[pos][h*headDim : (h+1)*headDim]
-				for t := range pos + 1 {
-					kHead := ks[t][kvHead*headDim : (kvHead+1)*headDim]
-					scores[t] = dot(qHead, kHead) * scale
-				}
-				softmaxInPlace(scores)
-				outHead := attnOut[h*headDim : (h+1)*headDim]
-				for t := range pos + 1 {
-					w := scores[t]
-					vHead := vs[t][kvHead*headDim : (kvHead+1)*headDim]
-					for d := range headDim {
-						outHead[d] += w * vHead[d]
-					}
-				}
-			}
-			attnOuts[pos] = attnOut
-		}
-		projs := linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, qDim)
-		if s := m.cfg.ResidualMultiplier; s != 0 && s != 1.0 {
-			for pos := range seqLen {
-				for i := range hSize {
-					x[pos][i] += projs[pos][i] * s
-				}
-			}
-		} else {
-			for pos := range seqLen {
-				for i := range hSize {
-					x[pos][i] += projs[pos][i]
-				}
-			}
-		}
-
-		// Post-attention norm, SwiGLU MLP, and residual add.
-		for pos := range seqLen {
-			normed[pos] = rmsNorm(x[pos], layer.postAttnNorm, m.cfg.RMSNormEps)
-		}
-		gates := linearBatch(normed, layer.gateWeight, nil, inter, hSize)
-		ups := linearBatch(normed, layer.upWeight, nil, inter, hSize)
-		mids := make([][]float64, seqLen)
-		for pos := range seqLen {
-			mid := make([]float64, inter)
-			for i := range inter {
-				mid[i] = silu(gates[pos][i]) * ups[pos][i]
-			}
-			mids[pos] = mid
-		}
-		downs := linearBatch(mids, layer.downWeight, nil, hSize, inter)
-		if s := m.cfg.ResidualMultiplier; s != 0 && s != 1.0 {
-			for pos := range seqLen {
-				for i := range hSize {
-					x[pos][i] += downs[pos][i] * s
-				}
-			}
-		} else {
-			for pos := range seqLen {
-				for i := range hSize {
-					x[pos][i] += downs[pos][i]
-				}
-			}
-		}
-
-		if onProgress != nil {
-			onProgress(Progress{
-				Kind:        ProgressLayer,
-				Step:        step,
-				TotalSteps:  totalSteps,
-				Layer:       l + 1,
-				TotalLayers: totalLayers,
-				SeqLen:      seqLen,
-				Elapsed:     time.Since(start),
-			})
-		}
+	qs := linearBatch(h, layer.qWeight, layer.qBias, qDim, hSize)
+	ks := linearBatch(h, layer.kWeight, layer.kBias, kvDim, hSize)
+	vs := linearBatch(h, layer.vWeight, layer.vBias, kvDim, hSize)
+	for pos := range seqLen {
+		applyRoPE(qs[pos], nHeads, headDim, pos, m.invFreq)
+		applyRoPE(ks[pos], nKV, headDim, pos, m.invFreq)
 	}
 
-	finalHidden := rmsNorm(x[seqLen-1], m.finalNorm, m.cfg.RMSNormEps)
-	logits := linear(finalHidden, m.lmHead, nil, m.cfg.VocabSize, hSize)
-	if s := m.cfg.LogitsScaling; s != 0 && s != 1.0 {
-		for i := range logits {
-			logits[i] /= s
+	attnOuts := make([][]float64, seqLen)
+	for pos := range seqLen {
+		attnOut := make([]float64, qDim)
+		scores := make([]float64, pos+1)
+		for hd := range nHeads {
+			kvHead := hd / groupSize
+			qHead := qs[pos][hd*headDim : (hd+1)*headDim]
+			for t := range pos + 1 {
+				kHead := ks[t][kvHead*headDim : (kvHead+1)*headDim]
+				scores[t] = dot(qHead, kHead) * m.cfg.AttentionScale
+			}
+			softmaxInPlace(scores)
+			outHead := attnOut[hd*headDim : (hd+1)*headDim]
+			for t := range pos + 1 {
+				w := scores[t]
+				vHead := vs[t][kvHead*headDim : (kvHead+1)*headDim]
+				for d := range headDim {
+					outHead[d] += w * vHead[d]
+				}
+			}
+		}
+		attnOuts[pos] = attnOut
+	}
+	return linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, qDim)
+}
+
+// mlp is the SwiGLU feed-forward block: down(silu(gate(h)) * up(h)).
+func (m *Model) mlp(layer *llamaLayer, h [][]float64) [][]float64 {
+	inter := m.cfg.IntermediateSize
+	gates := linearBatch(h, layer.gateWeight, nil, inter, m.cfg.HiddenSize)
+	ups := linearBatch(h, layer.upWeight, nil, inter, m.cfg.HiddenSize)
+	mids := make([][]float64, len(h))
+	for pos := range h {
+		mid := make([]float64, inter)
+		for i := range inter {
+			mid[i] = silu(gates[pos][i]) * ups[pos][i]
+		}
+		mids[pos] = mid
+	}
+	return linearBatch(mids, layer.downWeight, nil, m.cfg.HiddenSize, inter)
+}
+
+// addScaled adds s*delta to x in place at every position: a residual connection.
+func addScaled(x, delta [][]float64, s float64) {
+	for pos := range x {
+		for i := range x[pos] {
+			x[pos][i] += delta[pos][i] * s
 		}
 	}
-	if onProgress != nil {
-		onProgress(Progress{
-			Kind:        ProgressStep,
-			Step:        step,
-			TotalSteps:  totalSteps,
-			Layer:       totalLayers,
-			TotalLayers: totalLayers,
-			SeqLen:      seqLen,
-			Elapsed:     time.Since(start),
-		})
-	}
-	return logits, nil
 }
 
 // GreedyContinue computes promptIDs' last-position logits and then generates

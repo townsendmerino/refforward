@@ -33,6 +33,8 @@ func main() {
 	}
 }
 
+// run parses args, computes the golden and writes it. Progress goes to stderr: one
+// line per forward pass, plus one per layer with -v.
 func run(args []string, stderr io.Writer) (err error) {
 	fs := flag.NewFlagSet("refforward", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -119,6 +121,7 @@ func run(args []string, stderr io.Writer) (err error) {
 	return nil
 }
 
+// parseIDs parses a comma-separated list of token ids, rejecting empty entries.
 func parseIDs(s string) ([]int, error) {
 	var ids []int
 	for part := range strings.SplitSeq(s, ",") {
@@ -138,6 +141,8 @@ func parseIDs(s string) ([]int, error) {
 	return ids, nil
 }
 
+// writeGolden writes g as JSON to path, gzip-compressed when compress is set,
+// creating parent directories. It reports an encode error before a close error.
 func writeGolden(path string, compress bool, g Golden) error {
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

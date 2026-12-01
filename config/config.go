@@ -29,15 +29,18 @@ type Llama struct {
 	TieWordEmbeddings     bool
 	AttentionBias         bool
 
-	// Optional Granite scalar multipliers. Non-granite models leave
-	// EmbeddingMultiplier, ResidualMultiplier, and LogitsScaling at 1.0 and
-	// AttentionScale at 0 (meaning standard 1/sqrt(HeadDim)).
-	EmbeddingMultiplier float64
-	AttentionScale      float64
-	ResidualMultiplier  float64
-	LogitsScaling       float64
+	// The forward applies all four scalars unconditionally. Every family but granite
+	// gets the identity values (1.0, and the standard 1/sqrt(HeadDim) attention
+	// scale), and multiplying or dividing by exactly 1.0 does not change a float64,
+	// so the other families need no special case.
+	EmbeddingMultiplier float64 // scales token embeddings before the first layer
+	AttentionScale      float64 // multiplies q·k before the softmax
+	ResidualMultiplier  float64 // scales each attention and MLP output before its residual add
+	LogitsScaling       float64 // divides the final logits
 }
 
+// rawLlamaConfig mirrors config.json. Pointer fields distinguish "absent" from a zero
+// value where the HF default differs from Go's zero.
 type rawLlamaConfig struct {
 	ModelType             string      `json:"model_type"`
 	VocabSize             int         `json:"vocab_size"`
@@ -66,6 +69,7 @@ type rawLlamaConfig struct {
 	LogitsScaling         *float64    `json:"logits_scaling"`
 }
 
+// rawRopeCfg is the rope_scaling object, or its newer name rope_parameters.
 type rawRopeCfg struct {
 	RopeType            string    `json:"rope_type"`
 	Type                string    `json:"type"`
@@ -176,22 +180,17 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, fmt.Errorf("attention_bias=true is not implemented for %s", raw.ModelType)
 	}
 
-	// Hugging Face defaults: llama and qwen2 default to tied embeddings; mistral,
-	// phi3, internlm2, internlm3, and granite default to untied.
-	var tieEmbed bool
-	switch raw.ModelType {
-	case "llama", "qwen2":
-		tieEmbed = true
-	default:
-		tieEmbed = false
-	}
-	if raw.TieWordEmbeddings != nil {
-		tieEmbed = *raw.TieWordEmbeddings
-	}
+	// Every supported family's HF config class defaults tie_word_embeddings to false,
+	// so an omitted field means the checkpoint carries its own LM head. Defaulting to
+	// tied would silently reuse the embedding matrix when lm_head.weight is present.
+	tieEmbed := raw.TieWordEmbeddings != nil && *raw.TieWordEmbeddings
 
 	embMul, attnScale, residMul, logitsScale, err := resolveGraniteScalars(&raw)
 	if err != nil {
 		return Llama{}, err
+	}
+	if attnScale == 0 {
+		attnScale = 1.0 / math.Sqrt(float64(headDim))
 	}
 
 	return Llama{
@@ -216,6 +215,10 @@ func Parse(data []byte) (Llama, error) {
 	}, nil
 }
 
+// resolveGraniteScalars returns granite's four multipliers, defaulting each to 1.0 as
+// HF's GraniteConfig does (so granite's default attention scale is 1.0, not
+// 1/sqrt(head_dim)). For other families it returns attnScale 0, which Parse replaces
+// with the standard scale, and rejects any multiplier the config sets.
 func resolveGraniteScalars(raw *rawLlamaConfig) (embMul, attnScale, residMul, logitsScale float64, err error) {
 	if raw.ModelType != "granite" {
 		if raw.EmbeddingMultiplier != nil {
@@ -266,6 +269,11 @@ func resolveGraniteScalars(raw *rawLlamaConfig) (embMul, attnScale, residMul, lo
 	return embMul, attnScale, residMul, logitsScale, nil
 }
 
+// resolveRoPE returns the RoPE kind ("default" or "dynamic") and base theta.
+//
+// HF configs may state theta at the top level, in rope_parameters (transformers
+// 5.x) or in rope_scaling, and may name the kind in either object as "rope_type" or
+// the older "type". Values that disagree are an error rather than a silent choice.
 func resolveRoPE(raw *rawLlamaConfig) (string, float64, error) {
 	if raw.PartialRotaryFactor != nil && *raw.PartialRotaryFactor != 1.0 {
 		return "", 0, fmt.Errorf("partial_rotary_factor=%g is not implemented", *raw.PartialRotaryFactor)
@@ -307,6 +315,10 @@ func resolveRoPE(raw *rawLlamaConfig) (string, float64, error) {
 	return ropeType, theta, nil
 }
 
+// checkRopeKind returns the kind named by one rope object, rejecting every variant
+// the forward does not implement (longrope, yarn, llama3, partial rotary, ...).
+// "dynamic" (NTK) is accepted because it is plain RoPE until the sequence exceeds
+// maxPos; the forward refuses longer sequences.
 func checkRopeKind(field string, rc *rawRopeCfg, maxPos int) (string, error) {
 	if rc == nil {
 		return "", nil
