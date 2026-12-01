@@ -77,6 +77,13 @@ func TestAnchorLlamaTiny(t *testing.T) {
 	if cos < minCos {
 		t.Errorf("cosine(last_logits) = %.10f < %.5f (max_abs_diff=%.3e)", cos, minCos, diff)
 	}
+	// Small random weights keep attention near uniform, so cosine stays near 1 under a RoPE
+	// defect (a hardcoded theta still scores 0.999998). The absolute bound is what catches it:
+	// the golden is an f32 forward, so a correct f64 forward differs only by f32 rounding.
+	const maxDiff = 1e-5
+	if diff > maxDiff {
+		t.Errorf("max_abs_diff(last_logits) = %.3e > %.0e (cosine=%.10f)", diff, maxDiff, cos)
+	}
 }
 
 func TestQwen2BiasAndTiedHead(t *testing.T) {
