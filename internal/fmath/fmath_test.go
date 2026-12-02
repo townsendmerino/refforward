@@ -541,3 +541,160 @@ func TestCrossArchBitIdentity(t *testing.T) {
 		t.Errorf("fmath sweep sha256 = %s, want %s", got, want)
 	}
 }
+
+func TestTanhAccuracy(t *testing.T) {
+	t.Parallel()
+
+	negZero := math.Copysign(0, -1)
+	specials := []float64{
+		0, negZero,
+		math.Inf(1), math.Inf(-1), math.NaN(),
+		math.SmallestNonzeroFloat64, -math.SmallestNonzeroFloat64,
+		math.Float64frombits(0x000fffffffffffff), -math.Float64frombits(0x000fffffffffffff),
+		0.625, -0.625, math.Nextafter(0.625, 0), math.Nextafter(0.625, 1),
+		1.0, -1.0, 2.0, -2.0, 10.0, -10.0, 20.0, -20.0, 44.0, -44.0, 45.0, -45.0,
+		100.0, -100.0, math.MaxFloat64, -math.MaxFloat64,
+	}
+	for _, x := range specials {
+		got, want := fmath.Tanh(x), math.Tanh(x)
+		if x == 0 || math.IsNaN(want) || math.IsInf(x, 0) {
+			checkExactSpecial(t, "Tanh", got, want)
+			continue
+		}
+		if d, ok := ulpDiff(got, want); !ok || d > 2 {
+			t.Errorf("Tanh(%g): got %.17g want %.17g (ulp=%d ok=%v)", x, got, want, d, ok)
+		}
+	}
+
+	rng := rand.New(rand.NewPCG(6, 606))
+	var worstULP uint64
+	var worstX float64
+	for i := range sampleCount {
+		var x float64
+		switch i % 4 {
+		case 0:
+			x = (rng.Float64()*2 - 1) * 0.625
+		case 1:
+			x = 0.625 + rng.Float64()*20.0
+			if rng.IntN(2) == 1 {
+				x = -x
+			}
+		case 2:
+			x = 20.0 + rng.Float64()*30.0
+			if rng.IntN(2) == 1 {
+				x = -x
+			}
+		case 3:
+			x = randLogUniformPos(rng, -1074, -5)
+			if rng.IntN(2) == 1 {
+				x = -x
+			}
+		}
+		got, want := fmath.Tanh(x), math.Tanh(x)
+		d, ok := ulpDiff(got, want)
+		if !ok {
+			t.Fatalf("Tanh(%g): got %g want %g", x, got, want)
+		}
+		if d > worstULP {
+			worstULP = d
+			worstX = x
+		}
+	}
+	t.Logf("Tanh: %d random samples, worst_ulp=%d (at x=%.17g)", sampleCount, worstULP, worstX)
+	if worstULP > 2 {
+		t.Errorf("Tanh worst ulp = %d > 2 (at x=%.17g)", worstULP, worstX)
+	}
+}
+
+func TestLog1pAccuracy(t *testing.T) {
+	t.Parallel()
+
+	negZero := math.Copysign(0, -1)
+	exactSpecials := []float64{
+		0, negZero, -1.0, -1.5, -math.MaxFloat64,
+		math.Inf(-1), math.Inf(1), math.NaN(),
+	}
+	for _, x := range exactSpecials {
+		checkExactSpecial(t, "Log1p", fmath.Log1p(x), math.Log1p(x))
+	}
+	nearSpecials := []float64{
+		math.SmallestNonzeroFloat64, -math.SmallestNonzeroFloat64,
+		1.0 / (1 << 54), -1.0 / (1 << 54),
+		1.0 / (1 << 29), -1.0 / (1 << 29),
+		math.Sqrt2/2 - 1, math.Nextafter(math.Sqrt2/2-1, -1), math.Nextafter(math.Sqrt2/2-1, 0),
+		math.Sqrt2 - 1, math.Nextafter(math.Sqrt2-1, 0), math.Nextafter(math.Sqrt2-1, 1),
+		1.0, 2.0, -0.5, -0.999999999, 1e10, float64(1 << 53), math.MaxFloat64,
+	}
+	for _, x := range nearSpecials {
+		got, want := fmath.Log1p(x), math.Log1p(x)
+		if d, ok := ulpDiff(got, want); !ok || d > 1 {
+			t.Errorf("Log1p(%g): got %.17g want %.17g (ulp=%d ok=%v)", x, got, want, d, ok)
+		}
+	}
+
+	rng := rand.New(rand.NewPCG(7, 707))
+	var worstULP uint64
+	var worstX float64
+	for i := range sampleCount {
+		var x float64
+		switch i % 5 {
+		case 0:
+			x = (rng.Float64()*2 - 1) * 0.4
+		case 1:
+			x = -0.999999 + rng.Float64()*5.0
+		case 2:
+			x = randLogUniformPos(rng, -60, -1)
+			if rng.IntN(2) == 1 {
+				x = -x
+			}
+		case 3:
+			x = randLogUniformPos(rng, 0, 60)
+		case 4:
+			x = randLogUniformPos(rng, 50, 1023)
+		}
+		got, want := fmath.Log1p(x), math.Log1p(x)
+		d, ok := ulpDiff(got, want)
+		if !ok {
+			t.Fatalf("Log1p(%g): got %g want %g", x, got, want)
+		}
+		if d > worstULP {
+			worstULP = d
+			worstX = x
+		}
+	}
+	t.Logf("Log1p: %d random samples, worst_ulp=%d (at x=%.17g)", sampleCount, worstULP, worstX)
+	if worstULP > 1 {
+		t.Errorf("Log1p worst ulp = %d > 1 (at x=%.17g)", worstULP, worstX)
+	}
+}
+
+func TestCrossArchBitIdentityTanhLog1p(t *testing.T) {
+	t.Parallel()
+
+	rng := rand.New(rand.NewPCG(100, 888))
+	hTanh := sha256.New()
+	hLog1p := sha256.New()
+	var buf [8]byte
+	feed := func(h interface{ Write([]byte) (int, error) }, v float64) {
+		binary.LittleEndian.PutUint64(buf[:], math.Float64bits(v))
+		h.Write(buf[:])
+	}
+	for range 10000 {
+		x := (float64(rng.Float64()*2) - 1) * 50.0
+		feed(hTanh, fmath.Tanh(x*0.2))
+		feed(hTanh, fmath.Tanh(x*0.01))
+		feed(hLog1p, fmath.Log1p(math.Abs(x)))
+		feed(hLog1p, fmath.Log1p(math.Abs(x)*0.005))
+	}
+	gotTanh := hex.EncodeToString(hTanh.Sum(nil))
+	gotLog1p := hex.EncodeToString(hLog1p.Sum(nil))
+	t.Logf("tanh=%s log1p=%s", gotTanh, gotLog1p)
+	const wantTanh = "3cd40f31c7e4e1adf3b7e89be91f9e363bae7e7adb2de105b03c169dd14f6503"
+	const wantLog1p = "2c0a72b72bcbd59f9a9709fc5a43e61a7dc64af24e3271d6d43b3b0135877f40"
+	if gotTanh != wantTanh {
+		t.Errorf("fmath Tanh sweep sha256 = %s, want %s", gotTanh, wantTanh)
+	}
+	if gotLog1p != wantLog1p {
+		t.Errorf("fmath Log1p sweep sha256 = %s, want %s", gotLog1p, wantLog1p)
+	}
+}

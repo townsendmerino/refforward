@@ -35,7 +35,7 @@ per architecture.
   `phi3`, `internlm2`, `internlm3`, dense `granite` — done and anchored), C2 dense GQA
   variants (`mistral` sliding window, `smollm3`, `ministral3`, `olmo3`, `qwen3`,
   `spark2_5`, and the text decoders of `glm_ocr`, `qwen2_5_vl`, `qwen3_vl` — done and
-  anchored), plain MoE, bidirectional encoders (BERT / RoBERTa / Nomic / GTE),
+  anchored), plain MoE, bidirectional encoders (C4a BERT / RoBERTa / XLM-R with mean, CLS, cross-encoder and SPLADE heads — done and anchored against aikit's goldens; C4b Nomic / GTE / Model2Vec remaining),
   Gemma 1–4, classic LayerNorm/parallel blocks (GPT-2, Cohere), MLA (DeepSeek / Kimi),
   hybrid recurrent/SSM (LFM2, Mamba-2, DeltaNet, KDA), and vision / audio towers. Each
   family ships with its own HF anchor golden.

@@ -239,3 +239,32 @@ func TestYaRNInvFreqAndAttentionFactor(t *testing.T) {
 		t.Fatalf("factor=1.0 attention_factor = %g, want 1.0", af)
 	}
 }
+
+func TestLayerNorm(t *testing.T) {
+	t.Parallel()
+
+	x := []float64{1.0, 2.0, 3.0, 4.0}
+	w := []float64{2.0, 0.5, 1.5, -1.0}
+	b := []float64{0.1, -0.2, 0.3, 0.4}
+	eps := 1e-12
+
+	// mean = 2.5, var = ((1.5^2 + 0.5^2)*2)/4 = 1.25, invStd = 1/sqrt(1.25 + eps).
+	invStd := 1.0 / math.Sqrt(1.25+eps)
+	got := layerNorm(x, w, b, eps)
+	for i := range x {
+		want := (x[i]-2.5)*invStd*w[i] + b[i]
+		if math.Abs(got[i]-want) > 1e-14 {
+			t.Errorf("layerNorm[%d] = %.15g, want %.15g", i, got[i], want)
+		}
+	}
+
+	// Shift invariance: adding a constant to x does not change LayerNorm output.
+	shifted := make([]float64, len(x))
+	for i, v := range x {
+		shifted[i] = v + 100.0
+	}
+	gotShifted := layerNorm(shifted, w, b, eps)
+	if diff := maxAbsDiff(got, gotShifted); diff > 1e-12 {
+		t.Errorf("shift invariance max_abs_diff = %.3e > 1e-12", diff)
+	}
+}

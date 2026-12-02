@@ -24,6 +24,36 @@ func rmsNorm(x, w []float64, eps float64) []float64 {
 	return y
 }
 
+// layerNorm computes y_i = ((x_i - mean(x)) / sqrt(var(x) + eps)) * w_i + b_i,
+// matching PyTorch nn.LayerNorm (population variance over the last dimension).
+// w and b may be nil (meaning ones and zeros respectively).
+func layerNorm(x, w, b []float64, eps float64) []float64 {
+	n := float64(len(x))
+	var sum float64
+	for _, v := range x {
+		sum += v
+	}
+	mean := sum / n
+	var varSum float64
+	for _, v := range x {
+		d := v - mean
+		varSum += float64(d * d)
+	}
+	invStd := 1.0 / math.Sqrt(varSum/n+eps)
+	y := make([]float64, len(x))
+	for i, v := range x {
+		val := (v - mean) * invStd
+		if w != nil {
+			val *= w[i]
+		}
+		if b != nil {
+			val += b[i]
+		}
+		y[i] = val
+	}
+	return y
+}
+
 // weightMatrix presents rows of a stored tensor as a logical [outDim, inDim]
 // matrix without copying them.
 //
