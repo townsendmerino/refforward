@@ -23,6 +23,9 @@ const (
 	dqtyTopK                      decodeQuantity = "top_k"
 	dqtySample                    decodeQuantity = "sample"
 	dqtyScalarPositionLogitsCosin decodeQuantity = "scalar_position_logits_cosine"
+	dqtyAllArgmax                 decodeQuantity = "all_argmax"
+	dqtyAllLogits                 decodeQuantity = "all_logits"
+	dqtyPLEInputs                 decodeQuantity = "ple_inputs"
 )
 
 var validDecodeQuantities = map[decodeQuantity]bool{
@@ -35,6 +38,9 @@ var validDecodeQuantities = map[decodeQuantity]bool{
 	dqtyTopK:                      true,
 	dqtySample:                    true,
 	dqtyScalarPositionLogitsCosin: true,
+	dqtyAllArgmax:                 true,
+	dqtyAllLogits:                 true,
+	dqtyPLEInputs:                 true,
 }
 
 // decodeEmitSpec maps one output JSON field name to the decoder quantity to compute.

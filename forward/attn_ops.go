@@ -22,18 +22,33 @@ import (
 //     normalized once using the [nHeads*headDim] weight w.
 //   - QKNormNone / QKNormL2: leaves vecs unchanged (QKNormL2 runs after RoPE
 //     via applyL2QKNorm).
-func applyQKNorm(vecs [][]float64, w []float64, kind config.QKNormKind, nHeads, headDim int, eps float64) {
+func applyQKNorm(vecs [][]float64, w []float64, kind config.QKNormKind, normKind config.NormKind, nHeads, headDim int, eps float64) {
+	normFn := rmsNorm
+	if normKind == config.NormRMSAddOne {
+		normFn = rmsNormAddOne
+	}
 	switch kind {
 	case config.QKNormPerHead:
 		for pos := range vecs {
 			for h := range nHeads {
 				lo := h * headDim
-				copy(vecs[pos][lo:lo+headDim], rmsNorm(vecs[pos][lo:lo+headDim], w, eps))
+				copy(vecs[pos][lo:lo+headDim], normFn(vecs[pos][lo:lo+headDim], w, eps))
 			}
 		}
 	case config.QKNormWhole:
 		for pos := range vecs {
-			vecs[pos] = rmsNorm(vecs[pos], w, eps)
+			vecs[pos] = normFn(vecs[pos], w, eps)
+		}
+	}
+}
+
+// applyVNorm applies Gemma 4's weightless per-head RMSNorm (Gemma4RMSNorm with
+// with_scale=False) to projected value vectors.
+func applyVNorm(vecs [][]float64, nKV, headDim int, eps float64) {
+	for pos := range vecs {
+		for h := range nKV {
+			lo := h * headDim
+			copy(vecs[pos][lo:lo+headDim], rmsNormNoScale(vecs[pos][lo:lo+headDim], eps))
 		}
 	}
 }

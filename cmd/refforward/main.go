@@ -12,7 +12,8 @@
 // `continuation_text` against the computed token IDs), computing the fields
 // selected by `-emit` (`name=quantity` pairs: `argmax`, `vocab_size`,
 // `last_logits`, `n_new`, `continuation_ids`, `stats`, `top_k`, `sample`,
-// `scalar_position_logits_cosine`; default
+// `scalar_position_logits_cosine`, `all_argmax`, `all_logits`, `ple_inputs`;
+// default
 // `argmax=argmax,last_logits=last_logits,n_new=n_new,continuation_ids=continuation_ids`),
 // preserving exact key order, and optionally writing a companion full-logits
 // JSON file (`-full-out`).

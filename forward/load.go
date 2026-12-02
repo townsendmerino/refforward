@@ -69,7 +69,25 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		if nHeads == 0 {
 			nHeads = cfg.NumAttentionHeads
 		}
+		nKV := lc.NumKeyValueHeads
+		if nKV == 0 {
+			nKV = cfg.NumKeyValueHeads
+		}
+		headDim := lc.HeadDim
+		if headDim == 0 {
+			headDim = cfg.HeadDim
+		}
+		inter := lc.IntermediateSize
+		if inter == 0 {
+			inter = cfg.IntermediateSize
+		}
 		layers[i].numHeads = nHeads
+		layers[i].numKVHeads = nKV
+		layers[i].headDim = headDim
+		layers[i].intermediateSize = inter
+		layers[i].vFromK = lc.VFromK
+		layers[i].isKVShared = lc.IsKVShared
+		layers[i].kvShareSource = lc.KVShareSource
 		switch cfg.ModelType {
 		case "phi3":
 			err = loadPhi3Layer(cfg, store, pfx, &layers[i])
@@ -91,17 +109,28 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		if lc.UseRoPE {
 			rotaryDim := lc.RoPE.RotaryDim
 			if rotaryDim == 0 {
-				rotaryDim = cfg.HeadDim
+				rotaryDim = headDim
 			}
 			switch lc.RoPE.Type {
 			case "yarn":
 				layers[i].invFreq, layers[i].ropeAttnFactor = yarnInvFreq(rotaryDim, lc.RoPE)
+			case "proportional":
+				layers[i].invFreq = proportionalInvFreq(headDim, lc.RoPE)
+				layers[i].ropeAttnFactor = 1.0
 			default:
 				layers[i].invFreq = ropeInvFreq(rotaryDim, lc.RoPE.Theta)
 				layers[i].ropeAttnFactor = 1.0
 			}
 			layers[i].mropeLayout = lc.RoPE.MRoPELayout
-			layers[i].mropeStreams = mropeStreamMap(lc.RoPE.MRoPELayout, lc.RoPE.MRoPESection, rotaryDim/2)
+			layers[i].mropeStreams = mropeStreamMap(lc.RoPE.MRoPELayout, lc.RoPE.MRoPESection, len(layers[i].invFreq))
+		}
+	}
+
+	var pleModel *gemmaPLEModel
+	if cfg.HiddenSizePerLayerInput > 0 {
+		pleModel, err = loadGemmaPLEModel(cfg, store, basePfx)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -135,6 +164,7 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		finalNorm:     finalNorm,
 		finalNormBias: finalNormBias,
 		lmHead:        lmHead,
+		ple:           pleModel,
 	}, nil
 }
 
@@ -164,6 +194,14 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 			return "language_model.model.", "language_model.model.embed_tokens.weight", "language_model.model.norm.weight", "language_model.lm_head.weight"
 		}
 		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
+	case "gemma3", "gemma4":
+		if store.Has("model.language_model.embed_tokens.weight") {
+			return "model.language_model.", "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight"
+		}
+		if store.Has("language_model.model.embed_tokens.weight") {
+			return "language_model.model.", "language_model.model.embed_tokens.weight", "language_model.model.norm.weight", "language_model.lm_head.weight"
+		}
+		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
 	default:
 		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
 	}
@@ -177,8 +215,11 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 // feed_forward) or sparse MoE FFN.
 func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetensors.Store, pfx string, l *llamaLayer) error {
 	nHeads := l.numHeads
-	qDim := nHeads * cfg.HeadDim
-	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
+	nKV := l.numKVHeads
+	headDim := l.headDim
+	inter := l.intermediateSize
+	qDim := nHeads * headDim
+	kvDim := nKV * headDim
 	var err error
 
 	switch cfg.NormPlacement {
@@ -197,22 +238,42 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 			return err
 		}
 	case config.NormSandwich:
-		// GLM-OCR 4-norm sandwich (modeling_glm_ocr.py GlmOcrTextDecoderLayer):
-		//   attnPreNorm  = input_layernorm          (before self_attn)
-		//   attnPostNorm = post_self_attn_layernorm (after self_attn, before residual add)
-		//   mlpPreNorm   = post_attention_layernorm (after attn residual add, before mlp)
-		//   mlpPostNorm  = post_mlp_layernorm       (after mlp, before residual add)
-		if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
-			return err
-		}
-		if l.attnPostNorm, err = readTensor(store, pfx+"post_self_attn_layernorm.weight", cfg.HiddenSize); err != nil {
-			return err
-		}
-		if l.mlpPreNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
-			return err
-		}
-		if l.mlpPostNorm, err = readTensor(store, pfx+"post_mlp_layernorm.weight", cfg.HiddenSize); err != nil {
-			return err
+		if cfg.ModelType == "glm_ocr" {
+			// GLM-OCR 4-norm sandwich (modeling_glm_ocr.py GlmOcrTextDecoderLayer):
+			//   attnPreNorm  = input_layernorm          (before self_attn)
+			//   attnPostNorm = post_self_attn_layernorm (after self_attn, before residual add)
+			//   mlpPreNorm   = post_attention_layernorm (after attn residual add, before mlp)
+			//   mlpPostNorm  = post_mlp_layernorm       (after mlp, before residual add)
+			if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.attnPostNorm, err = readTensor(store, pfx+"post_self_attn_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.mlpPreNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.mlpPostNorm, err = readTensor(store, pfx+"post_mlp_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+		} else {
+			// Gemma 2 / Gemma 3 / Gemma 4 4-norm sandwich:
+			//   attnPreNorm  = input_layernorm            (before self_attn)
+			//   attnPostNorm = post_attention_layernorm   (after self_attn, before residual add)
+			//   mlpPreNorm   = pre_feedforward_layernorm  (after attn residual add, before mlp)
+			//   mlpPostNorm  = post_feedforward_layernorm (after mlp, before residual add)
+			if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.attnPostNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.mlpPreNorm, err = readTensor(store, pfx+"pre_feedforward_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.mlpPostNorm, err = readTensor(store, pfx+"post_feedforward_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
 		}
 	case config.NormParallel:
 		// Cohere / Cohere2 parallel block: one shared bias-free input_layernorm
@@ -227,14 +288,18 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 		return err
 	}
 	l.qWeight = contigMatrix(v)
-	if v, err = viewTensor(store, pfx+"self_attn.k_proj.weight", kvDim, cfg.HiddenSize); err != nil {
-		return err
+	if !l.isKVShared {
+		if v, err = viewTensor(store, pfx+"self_attn.k_proj.weight", kvDim, cfg.HiddenSize); err != nil {
+			return err
+		}
+		l.kWeight = contigMatrix(v)
+		if !l.vFromK {
+			if v, err = viewTensor(store, pfx+"self_attn.v_proj.weight", kvDim, cfg.HiddenSize); err != nil {
+				return err
+			}
+			l.vWeight = contigMatrix(v)
+		}
 	}
-	l.kWeight = contigMatrix(v)
-	if v, err = viewTensor(store, pfx+"self_attn.v_proj.weight", kvDim, cfg.HiddenSize); err != nil {
-		return err
-	}
-	l.vWeight = contigMatrix(v)
 	if v, err = viewTensor(store, pfx+"self_attn.o_proj.weight", cfg.HiddenSize, qDim); err != nil {
 		return err
 	}
@@ -261,11 +326,13 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 
 	switch cfg.QKNorm {
 	case config.QKNormPerHead:
-		if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", cfg.HeadDim); err != nil {
+		if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", headDim); err != nil {
 			return err
 		}
-		if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", cfg.HeadDim); err != nil {
-			return err
+		if !l.isKVShared {
+			if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", headDim); err != nil {
+				return err
+			}
 		}
 	case config.QKNormWhole:
 		if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", qDim); err != nil {
@@ -314,7 +381,11 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 		}
 	}
 
-	if lc.IsMoE {
+	if cfg.ParallelMoEDense {
+		if l.gemma4MoE, err = loadGemma4MoEBlock(cfg, store, pfx); err != nil {
+			return err
+		}
+	} else if lc.IsMoE {
 		if l.moe, err = loadDecoderMoELayer(cfg, store, pfx); err != nil {
 			return err
 		}
@@ -330,19 +401,32 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 			return err
 		}
 	} else {
-		if v, err = viewTensor(store, mlpPfx+"gate_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
+		if v, err = viewTensor(store, mlpPfx+"gate_proj.weight", inter, cfg.HiddenSize); err != nil {
 			return err
 		}
 		l.gateWeight = contigMatrix(v)
-		if v, err = viewTensor(store, mlpPfx+"up_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
+		if v, err = viewTensor(store, mlpPfx+"up_proj.weight", inter, cfg.HiddenSize); err != nil {
 			return err
 		}
 		l.upWeight = contigMatrix(v)
 	}
-	if v, err = viewTensor(store, mlpPfx+"down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize); err != nil {
+	if v, err = viewTensor(store, mlpPfx+"down_proj.weight", cfg.HiddenSize, inter); err != nil {
 		return err
 	}
 	l.downWeight = contigMatrix(v)
+
+	if cfg.HiddenSizePerLayerInput > 0 {
+		if l.ple, err = loadGemmaPLELayer(cfg, store, pfx); err != nil {
+			return err
+		}
+	}
+	if cfg.HasLayerScalar {
+		sc, err := readTensor(store, pfx+"layer_scalar", 1)
+		if err != nil {
+			return err
+		}
+		l.layerScalar = sc[0]
+	}
 	return nil
 }
 

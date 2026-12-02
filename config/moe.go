@@ -68,6 +68,9 @@ func isMoEModelType(modelType string) bool {
 // shared-expert settings, and per-layer MoE vs dense masks for C3 families,
 // rejecting MoE-only fields on non-MoE families by name.
 func resolveMoEConfig(raw *rawLlamaConfig) (MoEConfig, []bool, error) {
+	if raw.ModelType == "gemma4" {
+		return resolveGemma4MoE(raw)
+	}
 	if !isMoEModelType(raw.ModelType) {
 		if err := rejectMoEOnlyFields(raw); err != nil {
 			return MoEConfig{}, nil, err

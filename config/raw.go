@@ -97,6 +97,25 @@ type rawLlamaConfig struct {
 	SWARopeParameters            *rawRopeCfg     `json:"swa_rope_parameters"`
 	NumNextnPredictLayers        *int            `json:"num_nextn_predict_layers"`
 	NumMTPLayers                 *int            `json:"num_mtp_layers"`
+
+	// C6 Gemma 1-4 fields.
+	HiddenActivation           string                         `json:"hidden_activation"`
+	QueryPreAttnScalar         *float64                       `json:"query_pre_attn_scalar"`
+	AttnLogitSoftcapping       optNullableFloat               `json:"attn_logit_softcapping"`
+	FinalLogitSoftcapping      optNullableFloat               `json:"final_logit_softcapping"`
+	UseBidirectionalAttention  json.RawMessage                `json:"use_bidirectional_attention"`
+	SlidingWindowPatternLegacy *int                           `json:"_sliding_window_pattern"`
+	RopeLocalBaseFreq          *float64                       `json:"rope_local_base_freq"`
+	AttentionKEqV              *bool                          `json:"attention_k_eq_v"`
+	GlobalHeadDim              *int                           `json:"global_head_dim"`
+	NumGlobalKeyValueHeads     *int                           `json:"num_global_key_value_heads"`
+	NumKVSharedLayers          *int                           `json:"num_kv_shared_layers"`
+	UseDoubleWideMLP           *bool                          `json:"use_double_wide_mlp"`
+	HiddenSizePerLayerInput    *int                           `json:"hidden_size_per_layer_input"`
+	VocabSizePerLayerInput     *int                           `json:"vocab_size_per_layer_input"`
+	EnableMoEBlock             *bool                          `json:"enable_moe_block"`
+	TopKExperts                *int                           `json:"top_k_experts"`
+	PerLayerConfig             map[string]rawPerLayerOverride `json:"per_layer_config"`
 }
 
 // rawRopeCfg is a single rope_scaling / rope_parameters object.

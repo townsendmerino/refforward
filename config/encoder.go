@@ -80,10 +80,13 @@ func (m PoolingMode) String() string {
 // (bert, roberta, xlm-roberta, nomic_bert, gte) and any sentence-transformers
 // pooling / normalization modules declared alongside config.json.
 type Encoder struct {
-	ModelType             string
-	Architectures         []string
-	VocabSize             int
-	HiddenSize            int
+	ModelType     string
+	Architectures []string
+	VocabSize     int
+	HiddenSize    int
+	// EmbeddingDim is the projected output width when the backbone ends with a
+	// linear output projection (EmbeddingGemma 2); 0 means OutputDim() == HiddenSize.
+	EmbeddingDim          int
 	NumHiddenLayers       int
 	NumAttentionHeads     int
 	HeadDim               int
@@ -123,6 +126,20 @@ type Encoder struct {
 	NumLabels         int
 	Pooling           PoolingMode
 	Normalize         bool
+
+	// EmbeddingGemma 2 per-layer-input projection width (0 when unused) and
+	// per-layer heterogeneous attention/RoPE geometry.
+	HiddenSizePerLayerInput int
+	Layers                  []EncoderLayerConfig
+}
+
+// OutputDim returns the per-token output width of the encoder's last_hidden_state
+// (EmbeddingDim when an output projection is present, else HiddenSize).
+func (e Encoder) OutputDim() int {
+	if e.EmbeddingDim > 0 {
+		return e.EmbeddingDim
+	}
+	return e.HiddenSize
 }
 
 // IsMoELayer reports whether layer index layerIdx uses an MoE FFN instead of
@@ -181,7 +198,7 @@ func LoadEncoderDir(dir string) (Encoder, error) {
 		}
 		return Encoder{}, fmt.Errorf("read %s: %w", modulesPath, err)
 	}
-	pooling, normalize, err := parseModulesDir(dir, rawModules, cfg.HiddenSize)
+	pooling, normalize, err := parseModulesDir(dir, rawModules, cfg.OutputDim())
 	if err != nil {
 		return Encoder{}, fmt.Errorf("%s: %w", modulesPath, err)
 	}
@@ -207,8 +224,10 @@ func ParseEncoder(data []byte) (Encoder, error) {
 		return parseNomicBertEncoder(data)
 	case "gte":
 		return parseGTEEncoder(data)
+	case "embedding_gemma2", "embedding_gemma2_text":
+		return parseEmbeddingGemma2Encoder(data)
 	default:
-		return Encoder{}, fmt.Errorf("unsupported encoder model_type %q (supported: bert, roberta, xlm-roberta, nomic_bert, gte)", head.ModelType)
+		return Encoder{}, fmt.Errorf("unsupported encoder model_type %q (supported: bert, roberta, xlm-roberta, nomic_bert, gte, embedding_gemma2)", head.ModelType)
 	}
 }
 

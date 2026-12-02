@@ -28,18 +28,19 @@ func requireGoinferDir(t *testing.T) string {
 }
 
 type goinferGoldenCase struct {
-	name          string
-	goldenRel     string // relative to goinfer root
-	fullRel       string // optional companion *_full.json relative to goinfer root
-	tinyCkptDir   string // relative to refforward/testdata; empty for real checkpoints
-	realCkptDir   string // relative to REFFORWARD_MODELS_DIR; empty for tiny checkpoints
-	idsField      string // empty means default ("prompt_ids")
-	nNew          int    // >= 0 when -n-new is passed; -1 when omitted (e.g. meta.n_new or no continuation)
-	topK          int    // > 0 when -top-k is passed
-	emit          string
-	needsKeyOrder bool
-	logitMaxDiff  float64
-	sumRelTol     float64 // if > 0, check stats sum/sum_sq by relative diff; else absolute 1e-3
+	name           string
+	goldenRel      string // relative to goinfer root
+	fullRel        string // optional companion *_full.json relative to goinfer root
+	tinyCkptDir    string // relative to refforward/testdata; empty for goinfer/real checkpoints
+	goinferCkptDir string // relative to goinfer/testdata (gitignored fixtures); skip if absent
+	realCkptDir    string // relative to REFFORWARD_MODELS_DIR; empty for tiny checkpoints
+	idsField       string // empty means default ("prompt_ids")
+	nNew           int    // >= 0 when -n-new is passed; -1 when omitted (e.g. meta.n_new or no continuation)
+	topK           int    // > 0 when -top-k is passed
+	emit           string
+	needsKeyOrder  bool
+	logitMaxDiff   float64
+	sumRelTol      float64 // if > 0, check stats sum/sum_sq by relative diff; else absolute 1e-3
 }
 
 // TestDecodeAgainstGoinferGoldens regenerates every covered goinfer decoder
@@ -62,6 +63,7 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 		emitTextVocab   = "argmax=argmax,vocab_size=vocab_size,last_logits=last_logits,n_new=n_new,continuation_ids=continuation_ids"
 		emitSummary     = "argmax=argmax,vocab_size=vocab_size,stats=stats,top_k=top_k,sample=sample"
 		emitMRoPE       = "argmax=argmax,vocab_size=vocab_size,last_logits=last_logits,scalar_position_logits_cosine=scalar_position_logits_cosine,n_new=n_new,continuation_ids=continuation_ids"
+		emitGemma4E     = "argmax=all_argmax,logits=all_logits,ple_inputs=ple_inputs,n_new=n_new,continuation_ids=continuation_ids"
 	)
 
 	cases := []goinferGoldenCase{
@@ -298,6 +300,90 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 			logitMaxDiff: 1e-5,
 		},
 		{
+			name:          "gemma1_forward",
+			goldenRel:     "testdata/gemma1_forward_golden.json",
+			fullRel:       "testdata/gemma1_forward_full.json",
+			tinyCkptDir:   "gemma1-tiny",
+			idsField:      "ids",
+			nNew:          -1,
+			topK:          32,
+			emit:          emitSummary,
+			needsKeyOrder: true,
+			logitMaxDiff:  1e-5,
+		},
+		{
+			name:          "gemma2_forward",
+			goldenRel:     "testdata/gemma2_forward_golden.json",
+			fullRel:       "testdata/gemma2_forward_full.json",
+			tinyCkptDir:   "gemma2-tiny",
+			idsField:      "ids",
+			nNew:          -1,
+			topK:          32,
+			emit:          emitSummary,
+			needsKeyOrder: true,
+			logitMaxDiff:  1e-5,
+		},
+		{
+			name:          "gemma2-hd_forward",
+			goldenRel:     "testdata/gemma2-hd_forward_golden.json",
+			fullRel:       "testdata/gemma2-hd_forward_full.json",
+			tinyCkptDir:   "gemma2-hd-tiny",
+			idsField:      "ids",
+			nNew:          -1,
+			topK:          32,
+			emit:          emitSummary,
+			needsKeyOrder: true,
+			logitMaxDiff:  1e-5,
+		},
+		{
+			name:         "gemma3_vl_tiny_text",
+			goldenRel:    "testdata/gemma3_vl_tiny_text_golden.json",
+			tinyCkptDir:  "gemma3-vl-tiny",
+			nNew:         6,
+			emit:         emitTextDefault,
+			logitMaxDiff: 1e-5,
+		},
+		{
+			name:         "gemma4_moe_kv_forward",
+			goldenRel:    "testdata/gemma4_moe_kv_forward_golden.json",
+			tinyCkptDir:  "gemma4-moe-kv-tiny",
+			nNew:         6,
+			emit:         emitTextDefault,
+			logitMaxDiff: 1e-5,
+		},
+		{
+			name:           "gemma4_dense_twogeom",
+			goldenRel:      "testdata/gemma4_dense_twogeom_golden.json",
+			goinferCkptDir: "gemma4-dense-twogeom-tiny",
+			nNew:           6,
+			emit:           emitTextDefault,
+			logitMaxDiff:   1e-5,
+		},
+		{
+			name:           "gemma4_moe_forward",
+			goldenRel:      "testdata/gemma4_moe_forward_golden.json",
+			goinferCkptDir: "gemma4-moe-tiny",
+			nNew:           6,
+			emit:           emitTextDefault,
+			logitMaxDiff:   1e-5,
+		},
+		{
+			name:           "gemma4_vl_bidir_tiny_text",
+			goldenRel:      "testdata/gemma4_vl_bidir_tiny_text_golden.json",
+			goinferCkptDir: "gemma4-vl-bidir-tiny",
+			nNew:           6,
+			emit:           emitTextDefault,
+			logitMaxDiff:   1e-5,
+		},
+		{
+			name:           "gemma4_emodel_tiny",
+			goldenRel:      "testdata/gemma4_emodel_tiny_golden.json",
+			goinferCkptDir: "gemma4-emodel-tiny",
+			nNew:           6,
+			emit:           emitGemma4E,
+			logitMaxDiff:   1e-5,
+		},
+		{
 			name:          "gpt2_forward",
 			goldenRel:     "testdata/gpt2_forward_golden.json",
 			fullRel:       "testdata/gpt2_forward_full.json",
@@ -324,9 +410,15 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var ckpt string
-			if tc.realCkptDir != "" {
+			switch {
+			case tc.realCkptDir != "":
 				ckpt = requireModelDir(t, tc.realCkptDir)
-			} else {
+			case tc.goinferCkptDir != "":
+				ckpt = filepath.Join(goinferRoot, "testdata", tc.goinferCkptDir)
+				if _, err := os.Stat(filepath.Join(ckpt, "config.json")); err != nil {
+					t.Skipf("gitignored goinfer fixture %s not present: %v", ckpt, err)
+				}
+			default:
 				ckpt = filepath.Join("..", "..", "testdata", tc.tinyCkptDir)
 			}
 
@@ -504,7 +596,7 @@ func verifyDecodeGoldenFields(t *testing.T, tc goinferGoldenCase, gotTop, wantTo
 			if g != w {
 				t.Errorf("%s = %d, want %d", wf.Key, g, w)
 			}
-		case dqtyContinuationIDs:
+		case dqtyContinuationIDs, dqtyAllArgmax:
 			var g, w []int
 			if err := json.Unmarshal(gr, &g); err != nil {
 				t.Fatalf("%s got: %v", wf.Key, err)
@@ -514,6 +606,32 @@ func verifyDecodeGoldenFields(t *testing.T, tc goinferGoldenCase, gotTop, wantTo
 			}
 			if !slices.Equal(g, w) {
 				t.Errorf("%s = %v, want %v", wf.Key, g, w)
+			}
+		case dqtyAllLogits, dqtyPLEInputs:
+			var g, w [][]float64
+			if err := json.Unmarshal(gr, &g); err != nil {
+				t.Fatalf("%s got: %v", wf.Key, err)
+			}
+			if err := json.Unmarshal(wf.Raw, &w); err != nil {
+				t.Fatalf("%s want: %v", wf.Key, err)
+			}
+			if len(g) != len(w) {
+				t.Fatalf("%s rows = %d, want %d", wf.Key, len(g), len(w))
+			}
+			minC, worstD := 1.0, 0.0
+			for i := range w {
+				if len(g[i]) != len(w[i]) {
+					t.Fatalf("%s[%d] len = %d, want %d", wf.Key, i, len(g[i]), len(w[i]))
+				}
+				minC = min(minC, cosineSim(g[i], w[i]))
+				worstD = max(worstD, maxAbs(g[i], w[i]))
+			}
+			t.Logf("%s: %s (%d rows) min_cos=%.10f max_abs_diff=%.3e", tc.name, wf.Key, len(w), minC, worstD)
+			if worstD > tc.logitMaxDiff {
+				t.Errorf("%s max_abs_diff = %.3e > %.1e (min_cos=%.10f)", wf.Key, worstD, tc.logitMaxDiff, minC)
+			}
+			if minC < minCos {
+				t.Errorf("%s min_cos = %.10f < %.5f", wf.Key, minC, minCos)
 			}
 		case dqtyLastLogits:
 			var g, w []float64

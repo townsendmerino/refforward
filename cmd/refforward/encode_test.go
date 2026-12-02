@@ -854,3 +854,94 @@ func jsonValuesEqual(t *testing.T, a, b json.RawMessage) bool {
 	}
 	return reflect.DeepEqual(va, vb)
 }
+
+// TestEncodeEmbeddingGemma2Tiny exercises `refforward encode` on the committed
+// embeddinggemma2-tiny checkpoint, verifying that meta.hidden (64) and
+// meta.embedding_dim (48) validate against their distinct config fields and
+// that pooled and L2-normalized outputs match golden.json within 1e-5.
+func TestEncodeEmbeddingGemma2Tiny(t *testing.T) {
+	t.Parallel()
+	ckpt := filepath.Join("..", "..", "testdata", "embeddinggemma2-tiny")
+	raw, err := os.ReadFile(filepath.Join(ckpt, "golden.json"))
+	if err != nil {
+		t.Fatalf("read golden: %v", err)
+	}
+	var want struct {
+		Cases []struct {
+			IDs        []int     `json:"ids"`
+			Pooled     []float64 `json:"pooled"`
+			Normalized []float64 `json:"normalized"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatalf("parse golden: %v", err)
+	}
+
+	inCases := make([]map[string]any, len(want.Cases))
+	for i, c := range want.Cases {
+		inCases[i] = map[string]any{"ids": c.IDs}
+	}
+	inObj := map[string]any{
+		"meta": map[string]any{
+			"model_type":    "embedding_gemma2",
+			"hidden":        64,
+			"embedding_dim": 48,
+			"layers":        6,
+		},
+		"ids_field": "ids",
+		"cases":     inCases,
+	}
+	inBytes, err := json.Marshal(inObj)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "inputs.json")
+	outPath := filepath.Join(dir, "out.json")
+	if err := os.WriteFile(inPath, inBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stderr bytes.Buffer
+	if err := runEncode([]string{
+		"-ckpt", ckpt,
+		"-inputs", inPath,
+		"-out", outPath,
+		"-emit", "hidden=hidden,pooled=mean_raw,normalized=mean_l2",
+	}, &stderr); err != nil {
+		t.Fatalf("runEncode: %v\n%s", err, stderr.String())
+	}
+
+	outRaw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		EmbeddingDim int `json:"embedding_dim"`
+		Cases        []struct {
+			IDs        []int     `json:"ids"`
+			Hidden     []float64 `json:"hidden"`
+			Pooled     []float64 `json:"pooled"`
+			Normalized []float64 `json:"normalized"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(outRaw, &got); err != nil {
+		t.Fatalf("parse output: %v", err)
+	}
+	if got.EmbeddingDim != 48 || len(got.Cases) != len(want.Cases) {
+		t.Fatalf("embedding_dim=%d cases=%d, want 48 and %d", got.EmbeddingDim, len(got.Cases), len(want.Cases))
+	}
+	for i, wc := range want.Cases {
+		gc := got.Cases[i]
+		if len(gc.Hidden) != len(wc.IDs)*48 {
+			t.Fatalf("case %d hidden len = %d, want %d", i, len(gc.Hidden), len(wc.IDs)*48)
+		}
+		if d := maxAbs(gc.Pooled, wc.Pooled); d > 1e-5 {
+			t.Errorf("case %d pooled max_abs_diff = %.3e > 1e-5", i, d)
+		}
+		if d := maxAbs(gc.Normalized, wc.Normalized); d > 1e-5 {
+			t.Errorf("case %d normalized max_abs_diff = %.3e > 1e-5", i, d)
+		}
+	}
+}

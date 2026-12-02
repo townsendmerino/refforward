@@ -178,7 +178,7 @@ func encodeCase(enc *forward.Encoder, cfg config.Encoder, idx int, inCase ordere
 		case qtyLen:
 			val = len(ids)
 		case qtyHidden:
-			val = flattenHidden(hidden, cfg.HiddenSize)
+			val = flattenHidden(hidden, cfg.OutputDim())
 		case qtyPooled:
 			val, err = forward.PoolHiddenStates(hidden, cfg.Pooling, cfg.Normalize)
 		case qtyPooledRaw:

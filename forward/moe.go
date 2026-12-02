@@ -22,6 +22,7 @@ type moeRouterSpec struct {
 	routedScalingFactor  float64   // multiplies selected weights (1.0 when unused)
 	logitSoftcap         float64   // > 0 applies cap*tanh(logit/cap) before scoring (Laguna)
 	correctionBias       []float64 // optional e_score_correction_bias added for selection only
+	perExpertScale       []float64 // optional per-expert multiplier applied after top-k normalization (Gemma 4 MoE)
 	numGroups            int       // > 1 enables group-limited top-k (GLM-4-MoE)
 	topKGroup            int       // number of groups kept when numGroups > 1
 }
@@ -176,6 +177,11 @@ func routeTokens(routerLogits [][]float64, spec moeRouterSpec) (topWeights [][]f
 		if spec.routedScalingFactor != 0 && spec.routedScalingFactor != 1.0 {
 			for s := range vals {
 				vals[s] *= spec.routedScalingFactor
+			}
+		}
+		if spec.perExpertScale != nil {
+			for s, e := range idx {
+				vals[s] *= spec.perExpertScale[e]
 			}
 		}
 		topWeights[pos] = vals

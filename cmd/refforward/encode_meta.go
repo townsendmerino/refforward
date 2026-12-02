@@ -13,8 +13,12 @@ import (
 func validateMeta(meta orderedObject, cfg config.Encoder, nCases int) error {
 	for _, f := range meta {
 		switch f.Key {
-		case "hidden", "embedding_dim":
+		case "hidden":
 			if err := checkMetaInt(f, cfg.HiddenSize); err != nil {
+				return err
+			}
+		case "embedding_dim":
+			if err := checkMetaInt(f, cfg.OutputDim()); err != nil {
 				return err
 			}
 		case "layers":

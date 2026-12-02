@@ -38,8 +38,10 @@ per architecture.
   anchored), C3 sparse MoE decoders (`mixtral`, `qwen3_moe`, `glm4_moe`, `flint`,
   `llama4` text, and `laguna` — done and anchored; `qwen2_moe` implemented with synthetic
   tests, not yet anchored against a committed HF golden), bidirectional encoders and Model2Vec (C4a BERT / RoBERTa / XLM-R with mean, CLS, cross-encoder and SPLADE heads, plus BERT/XLM-R coverage anchors `bge-large`, `mxbai`, `arctic-m`, `paraphrase-ml`, `bge-m3`, and C4b Nomic-BERT, GTE, Nomic-MoE, and Model2Vec — done and anchored against aikit's goldens),
-  Gemma 1–4, C5 classic LayerNorm / parallel-block decoders (`gpt2`, `cohere`,
-  `cohere2` — done and anchored), MLA (DeepSeek / Kimi),
+  C5 classic LayerNorm / parallel-block decoders (`gpt2`, `cohere`,
+  `cohere2` — done and anchored), C6 Gemma 1–4 and EmbeddingGemma 2 (`gemma`, `gemma2`,
+  `gemma3` text, `gemma4` text dense / MoE / K=V / E-model PLE & KV-sharing, and
+  `embedding_gemma2` bidirectional text encoder — done and anchored), MLA (DeepSeek / Kimi),
   hybrid recurrent/SSM (LFM2, Mamba-2, DeltaNet, KDA), and vision / audio towers. Each
   family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
@@ -90,10 +92,12 @@ per architecture.
      against `config.json`, refuses to pass through non-empty tokenizer-derived strings
      (`argmax_token`, `continuation_text`) unless the computed token IDs match the expected IDs,
      emits any `-emit name=quantity` combination (`argmax`, `vocab_size`, `last_logits`, `n_new`,
-     `continuation_ids`, `stats`, `top_k`, `sample`, `scalar_position_logits_cosine`), preserves
+     `continuation_ids`, `stats`, `top_k`, `sample`, `scalar_position_logits_cosine`,
+     `all_argmax`, `all_logits`, `ple_inputs`), preserves
      exact key order, and writes the optional `-full-out` companion file, while leaving the
-     no-subcommand CLI output unchanged. This covers 27 of 29 anchored goinfer decoder goldens
-     (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, and `qwen3_real`); only the
+     no-subcommand CLI output unchanged. This covers 36 of 38 anchored goinfer decoder goldens
+     (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, `qwen3_real`, and all 9 Gemma 1–4
+     decoder goldens); only the
      standalone `glm_ocr_rope` op golden (no checkpoint/forward) and `flint_tiny`'s embedded
      `window_513` config-override multi-checkpoint section remain outside single-prompt decode.
 

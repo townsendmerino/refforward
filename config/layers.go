@@ -7,9 +7,10 @@ import (
 	"fmt"
 )
 
-// resolveLayers builds the per-layer head counts, sliding window, chunk size,
-// NoPE, MoE mask, and RoPE settings, along with Ministral 3's query-scaling parameters.
-func resolveLayers(raw *rawLlamaConfig, headDim int, layerHeads []int, isMoE []bool) ([]LayerConfig, RoPE, float64, int, error) {
+// resolveLayers builds the per-layer head counts, KV head counts, head dims,
+// intermediate sizes, sliding window, chunk size, NoPE, MoE mask, and RoPE
+// settings, along with Ministral 3's query-scaling parameters.
+func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerHeads []int, isMoE []bool) ([]LayerConfig, RoPE, float64, int, error) {
 	if raw.SlidingWindow != nil && *raw.SlidingWindow < 0 {
 		return nil, RoPE{}, 0, 0, fmt.Errorf("sliding_window must be non-negative, got %d", *raw.SlidingWindow)
 	}
@@ -34,21 +35,42 @@ func resolveLayers(raw *rawLlamaConfig, headDim int, layerHeads []int, isMoE []b
 	}
 
 	layers := make([]LayerConfig, raw.NumHiddenLayers)
+	for i := range layers {
+		layers[i] = LayerConfig{
+			NumAttentionHeads: layerHeads[i],
+			NumKeyValueHeads:  kvHeads,
+			HeadDim:           headDim,
+			IntermediateSize:  denseInter,
+			SlidingWindow:     windows[i],
+			ChunkSize:         chunks[i],
+			UseRoPE:           useRoPE[i],
+			IsMoE:             isMoE[i],
+		}
+	}
 	if raw.ModelType == "gpt2" {
 		// GPT-2 uses learned absolute position embeddings (wpe), not RoPE.
 		for i := range layers {
-			layers[i] = LayerConfig{
-				NumAttentionHeads: layerHeads[i],
-				SlidingWindow:     windows[i],
-				UseRoPE:           false,
-			}
+			layers[i].UseRoPE = false
 		}
 		return layers, RoPE{}, 0, 0, nil
+	}
+	if raw.ModelType == "gemma4" {
+		if err := resolveGemma4LayerGeometry(raw, headDim, kvHeads, layerTypes, layers); err != nil {
+			return nil, RoPE{}, 0, 0, err
+		}
 	}
 
 	flatParams, byLayerParams, topTruncate, err := parseRopeParameters(raw.ModelType, raw.RopeParameters)
 	if err != nil {
 		return nil, RoPE{}, 0, 0, err
+	}
+
+	if raw.ModelType == "gemma3" || raw.ModelType == "gemma4" {
+		summary, err := resolveGemmaPerLayerRoPE(raw, flatParams, byLayerParams, topTruncate, layerTypes, layers)
+		if err != nil {
+			return nil, RoPE{}, 0, 0, err
+		}
+		return layers, summary, 0, 0, nil
 	}
 
 	if raw.ModelType == "olmo3" || raw.ModelType == "spark2_5" || raw.ModelType == "laguna" {
@@ -59,14 +81,7 @@ func resolveLayers(raw *rawLlamaConfig, headDim int, layerHeads []int, isMoE []b
 			return nil, RoPE{}, 0, 0, err
 		}
 		for i := range layers {
-			layers[i] = LayerConfig{
-				NumAttentionHeads: layerHeads[i],
-				SlidingWindow:     windows[i],
-				ChunkSize:         chunks[i],
-				UseRoPE:           useRoPE[i],
-				RoPE:              ropeByType[layerTypes[i]],
-				IsMoE:             isMoE[i],
-			}
+			layers[i].RoPE = ropeByType[layerTypes[i]]
 		}
 		summary := ropeByType["full_attention"]
 		if summary.Type == "" {
@@ -86,14 +101,7 @@ func resolveLayers(raw *rawLlamaConfig, headDim int, layerHeads []int, isMoE []b
 		rope.MRoPELayout = MRoPEPairwise
 	}
 	for i := range layers {
-		layers[i] = LayerConfig{
-			NumAttentionHeads: layerHeads[i],
-			SlidingWindow:     windows[i],
-			ChunkSize:         chunks[i],
-			UseRoPE:           useRoPE[i],
-			RoPE:              rope,
-			IsMoE:             isMoE[i],
-		}
+		layers[i].RoPE = rope
 	}
 	return layers, rope, queryBeta, queryOrigPos, nil
 }
@@ -152,7 +160,8 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 	if len(raw.LayerTypes) > 0 {
 		switch raw.ModelType {
 		case "olmo3", "smollm3", "qwen3", "spark2_5", "qwen2_5_vl", "cohere2",
-			"qwen2_moe", "flint", "llama4", "laguna":
+			"qwen2_moe", "flint", "llama4", "laguna",
+			"gemma2", "gemma3", "gemma4":
 		default:
 			return nil, nil, nil, fmt.Errorf("layer_types is not implemented for %q", raw.ModelType)
 		}
@@ -319,6 +328,86 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		}
 		for i, lt := range layerTypes {
 			if lt == "sliding_attention" {
+				windows[i] = sw
+			}
+		}
+
+	case "gemma2":
+		if len(raw.LayerTypes) > 0 {
+			copy(layerTypes, raw.LayerTypes)
+		} else {
+			// Gemma2Config alternates sliding_attention (even layers) and full_attention (odd layers).
+			for i := range n {
+				if (i+1)%2 != 0 {
+					layerTypes[i] = "sliding_attention"
+				} else {
+					layerTypes[i] = "full_attention"
+				}
+			}
+		}
+		sw := optInt(raw.SlidingWindow, 4096)
+		for i, lt := range layerTypes {
+			if lt == "sliding_attention" {
+				if sw <= 0 {
+					return nil, nil, nil, fmt.Errorf("gemma2 layer %d is sliding_attention but sliding_window=%d", i, sw)
+				}
+				windows[i] = sw
+			}
+		}
+
+	case "gemma3":
+		if len(raw.LayerTypes) > 0 {
+			copy(layerTypes, raw.LayerTypes)
+		} else {
+			pattern := 6
+			if raw.SlidingWindowPattern != nil {
+				pattern = *raw.SlidingWindowPattern
+			} else if raw.SlidingWindowPatternLegacy != nil {
+				pattern = *raw.SlidingWindowPatternLegacy
+			}
+			if pattern <= 0 {
+				return nil, nil, nil, fmt.Errorf("sliding_window_pattern must be positive, got %d", pattern)
+			}
+			for i := range n {
+				if (i+1)%pattern != 0 {
+					layerTypes[i] = "sliding_attention"
+				} else {
+					layerTypes[i] = "full_attention"
+				}
+			}
+		}
+		sw := optInt(raw.SlidingWindow, 4096)
+		for i, lt := range layerTypes {
+			if lt == "sliding_attention" {
+				if sw <= 0 {
+					return nil, nil, nil, fmt.Errorf("gemma3 layer %d is sliding_attention but sliding_window=%d", i, sw)
+				}
+				windows[i] = sw
+			}
+		}
+
+	case "gemma4":
+		if len(raw.LayerTypes) > 0 {
+			copy(layerTypes, raw.LayerTypes)
+		} else {
+			for i := range n {
+				if (i+1)%6 != 0 {
+					layerTypes[i] = "sliding_attention"
+				} else {
+					layerTypes[i] = "full_attention"
+				}
+			}
+		}
+		if n > 0 && layerTypes[n-1] != "full_attention" {
+			// Gemma4TextConfig.__post_init__ forces the final layer to full_attention.
+			layerTypes[n-1] = "full_attention"
+		}
+		sw := optInt(raw.SlidingWindow, 512)
+		for i, lt := range layerTypes {
+			if lt == "sliding_attention" {
+				if sw <= 0 {
+					return nil, nil, nil, fmt.Errorf("gemma4 layer %d is sliding_attention but sliding_window=%d", i, sw)
+				}
 				windows[i] = sw
 			}
 		}

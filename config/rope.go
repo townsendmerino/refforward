@@ -40,7 +40,7 @@ func parseRopeParameters(modelType string, rawJSON json.RawMessage) (flat *rawRo
 		return &rc, nil, nil, nil
 	}
 
-	if modelType != "olmo3" && modelType != "spark2_5" && modelType != "laguna" {
+	if modelType != "olmo3" && modelType != "spark2_5" && modelType != "laguna" && modelType != "gemma3" && modelType != "gemma4" {
 		return nil, nil, nil, fmt.Errorf("per-layer-type rope_parameters is not implemented for %q", modelType)
 	}
 
@@ -182,6 +182,31 @@ func buildRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, topT
 	theta, err := resolveTheta(modelType, primaryField, primary, legacy, topTheta)
 	if err != nil {
 		return RoPE{}, 0, 0, err
+	}
+
+	if kind == "proportional" {
+		if modelType != "gemma4" {
+			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q is only implemented for gemma4, not %q", primaryField, kind, modelType)
+		}
+		src := primary
+		srcField := primaryField
+		if src == nil || (kindPrimary == "" && kindLegacy != "") {
+			src = legacy
+			srcField = "rope_scaling"
+		}
+		if topPartial != nil && (src == nil || src.PartialRotaryFactor == nil) {
+			cp := cloneRawRope(src)
+			if cp == nil {
+				cp = &rawRopeCfg{}
+			}
+			cp.PartialRotaryFactor = topPartial
+			src = cp
+		}
+		r, err := buildProportionalRoPE(srcField, src, theta, headDim)
+		if err != nil {
+			return RoPE{}, 0, 0, err
+		}
+		return r, 0, 0, nil
 	}
 
 	rotaryDim, err := resolveRotaryDim(modelType, primaryField, primary, legacy, topPartial, headDim)

@@ -210,7 +210,7 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 		return err
 	}
 
-	var needCont, needSample, needScalarCos bool
+	var needCont, needSample, needScalarCos, needAllLogits, needPLEInputs bool
 	for _, sp := range specs {
 		switch sp.Quantity {
 		case dqtyContinuationIDs:
@@ -219,6 +219,10 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 			needSample = true
 		case dqtyScalarPositionLogitsCosin:
 			needScalarCos = true
+		case dqtyAllArgmax, dqtyAllLogits:
+			needAllLogits = true
+		case dqtyPLEInputs:
+			needPLEInputs = true
 		}
 	}
 	if needSample && !in.hasSampleIDs {
@@ -226,6 +230,9 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 	}
 	if needScalarCos && positions == nil {
 		return fmt.Errorf("-emit requests scalar_position_logits_cosine, but meta omits positions")
+	}
+	if needAllLogits && (positions != nil || len(patches) > 0) {
+		return fmt.Errorf("-emit all_argmax/all_logits is not supported with meta.positions or meta.image_features")
 	}
 	if in.hasExpectCont && !needCont {
 		needCont = true
@@ -263,15 +270,35 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 
 	var (
 		lastLogits []float64
+		allLogits  [][]float64
+		allArgmax  []int
+		pleInputs  [][]float64
 		cont       []int
 	)
+	if needAllLogits {
+		allLogits, err = model.AllLogits(promptIDs)
+		if err != nil {
+			return fmt.Errorf("forward all-logits: %w", err)
+		}
+		allArgmax = make([]int, len(allLogits))
+		for pos := range allLogits {
+			allArgmax[pos] = forward.Argmax(allLogits[pos])
+		}
+		lastLogits = allLogits[len(allLogits)-1]
+	}
 	if needCont {
 		lastLogits, cont, err = model.GreedyContinueWithEmbeds(promptIDs, positions, patches, nNew, progress)
-	} else {
+	} else if !needAllLogits {
 		lastLogits, err = model.LastLogitsWithEmbeds(promptIDs, positions, patches, progress)
 	}
 	if err != nil {
 		return fmt.Errorf("forward: %w", err)
+	}
+	if needPLEInputs {
+		pleInputs, err = model.PLEInputs(promptIDs)
+		if err != nil {
+			return fmt.Errorf("ple_inputs: %w", err)
+		}
 	}
 
 	var scalarCos float64
@@ -316,6 +343,12 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 			val, err = computeSample(lastLogits, in.sampleIDs)
 		case dqtyScalarPositionLogitsCosin:
 			val = scalarCos
+		case dqtyAllArgmax:
+			val = allArgmax
+		case dqtyAllLogits:
+			val = allLogits
+		case dqtyPLEInputs:
+			val = pleInputs
 		}
 		if err != nil {
 			return fmt.Errorf("compute %s=%s: %w", sp.Name, sp.Quantity, err)

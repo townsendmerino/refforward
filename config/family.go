@@ -46,6 +46,22 @@ func resolveHiddenAct(raw *rawLlamaConfig) (Activation, error) {
 		default:
 			return 0, fmt.Errorf("unsupported activation_function %q for gpt2 (only gelu_new, gelu_pytorch_tanh, and gelu are implemented)", raw.ActivationFunction)
 		}
+	case "gemma", "gemma2", "gemma3", "gemma4":
+		act := raw.HiddenActivation
+		if raw.HiddenAct != "" {
+			if act != "" && act != raw.HiddenAct {
+				return 0, fmt.Errorf("conflicting hidden_act (%q) and hidden_activation (%q) for %s", raw.HiddenAct, act, raw.ModelType)
+			}
+			act = raw.HiddenAct
+		}
+		switch act {
+		case "", "gelu_pytorch_tanh":
+			return ActGELUNew, nil
+		case "gelu":
+			return ActGELU, nil
+		default:
+			return 0, fmt.Errorf("unsupported hidden_activation %q for %s (only gelu_pytorch_tanh and gelu are implemented)", act, raw.ModelType)
+		}
 	default:
 		if raw.HiddenAct != "" && raw.HiddenAct != "silu" {
 			return 0, fmt.Errorf("unsupported hidden_act %q (only silu is implemented)", raw.HiddenAct)

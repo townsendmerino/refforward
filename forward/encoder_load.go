@@ -42,6 +42,9 @@ func (e *Encoder) Close() error {
 // loadEncoderFromStore validates and binds every backbone tensor and any optional
 // pooler, sequence-classification, or BERT MLM head present in store.
 func loadEncoderFromStore(cfg config.Encoder, store *safetensors.Store) (*Encoder, error) {
+	if cfg.ModelType == "embedding_gemma2" {
+		return loadEmbeddingGemma2Encoder(cfg, store)
+	}
 	pfx, err := encoderTensorPrefix(cfg.ModelType, store)
 	if err != nil {
 		return nil, err

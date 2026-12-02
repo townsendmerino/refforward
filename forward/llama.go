@@ -13,31 +13,42 @@
 // Supported decoder families are llama, qwen2, qwen3, mistral (full and sliding
 // window), phi3, internlm2, internlm3, dense granite, smollm3, ministral3, olmo3,
 // spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and qwen3_vl, cohere,
-// cohere2, gpt2, plus sparse MoE decoders mixtral, qwen2_moe, qwen3_moe,
-// glm4_moe, flint, llama4 (text), and laguna. Family differences map onto shared,
-// named mechanisms on llamaLayer: fused, grouped, or zero-copy transposed Conv1D
-// views (phi3, internlm2, spark2_5, glm_ocr, gpt2, llama4), learned absolute
-// position embeddings (gpt2), per-layer query head counts (laguna), per-layer
-// sliding-window and chunked causal masks (mistral, ministral3, olmo3, smollm3,
-// qwen3, spark2_5, qwen2_5_vl, cohere2, mixtral, qwen2_moe, qwen3_moe, flint,
-// llama4, laguna), learned per-head attention sinks (flint), per-layer RoPE
-// on/off (smollm3, cohere2, flint, llama4 NoPE; gpt2), partial RoPE on a prefix
-// of head_dim (spark2_5, glm_ocr, glm4_moe, laguna), YaRN inverse frequencies
-// and attention scaling (ministral3, olmo3, laguna), GPT-J/complex pairwise RoPE
-// (cohere, cohere2, llama4) and three-stream M-RoPE in chunked (qwen2_5_vl),
-// interleaved (qwen3_vl), and pairwise (glm_ocr) layouts, per-head (qwen3,
-// qwen3_vl, qwen3_moe, glm4_moe, flint, laguna), whole-vector (olmo3), and
-// post-RoPE parameter-free L2 (llama4) QK-norm, RMSNorm vs LayerNorm with bias
+// cohere2, gpt2, gemma, gemma2, gemma3 (text), gemma4 (text: dense, MoE, K=V,
+// and E-model PLE/KV-sharing), plus sparse MoE decoders mixtral, qwen2_moe,
+// qwen3_moe, glm4_moe, flint, llama4 (text), and laguna. Family differences map
+// onto shared, named mechanisms on llamaLayer: fused, grouped, or zero-copy
+// transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr, gpt2, llama4),
+// learned absolute position embeddings (gpt2), sqrt(hidden) embedding scaling
+// (gemma, gemma2, gemma3, gemma4), per-layer query head counts (laguna) and
+// per-layer KV head counts / head_dim / double-wide MLP widths (gemma4),
+// per-layer sliding-window and chunked causal masks (mistral, ministral3, olmo3,
+// smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2, mixtral, qwen2_moe, qwen3_moe,
+// flint, llama4, laguna, gemma2, gemma3, gemma4), learned per-head attention
+// sinks (flint), per-layer RoPE on/off (smollm3, cohere2, flint, llama4 NoPE;
+// gpt2), per-layer dual RoPE thetas (gemma3, gemma4), partial RoPE on a prefix
+// of head_dim (spark2_5, glm_ocr, glm4_moe, laguna) and proportional partial
+// RoPE over full head_dim (gemma4), YaRN inverse frequencies and attention
+// scaling (ministral3, olmo3, laguna), GPT-J/complex pairwise RoPE (cohere,
+// cohere2, llama4) and three-stream M-RoPE in chunked (qwen2_5_vl), interleaved
+// (qwen3_vl), and pairwise (glm_ocr) layouts, per-head (qwen3, qwen3_vl,
+// qwen3_moe, glm4_moe, flint, laguna, gemma3, gemma4), whole-vector (olmo3),
+// and post-RoPE parameter-free L2 (llama4) QK-norm, weightless per-head V-norm
+// and K=V global attention (gemma4), cross-layer KV sharing (gemma4 E-models),
+// RMSNorm vs add-one RMSNorm (gemma, gemma2, gemma3) vs LayerNorm with bias
 // (gpt2) or bias-free LayerNorm (cohere, cohere2), post-only (olmo3), 4-norm
-// sandwich (glm_ocr), and parallel attn+MLP (cohere, cohere2) norm placement,
-// per-head sigmoid (spark2_5) and per-head/per-element softplus (laguna)
-// attention output gating, exact-erf GeGLU (spark2_5) and non-gated tanh-GELU
-// MLP (gpt2), sparse MoE FFN with shared routing/dispatch (softmax or sigmoid
-// top-k, optional renormalization, logit softcap, e_score_correction_bias,
-// group-limited top-k, routed scaling factor, input-weighted routing, and
-// ungated or sigmoid-gated shared experts), position-dependent query scaling
-// (ministral3, llama4 NoPE temperature tuning), Granite scalar multipliers, and
-// Cohere logit_scale.
+// sandwich (glm_ocr, gemma2, gemma3, gemma4), and parallel attn+MLP (cohere,
+// cohere2) norm placement, attention and final logit softcapping (gemma2,
+// gemma4), query_pre_attn_scalar scaling (gemma2, gemma3), per-head sigmoid
+// (spark2_5) and per-head/per-element softplus (laguna) attention output gating,
+// exact-erf GeGLU (spark2_5), tanh-approximate GeGLU (gemma, gemma2, gemma3,
+// gemma4), and non-gated tanh-GELU MLP (gpt2), sparse MoE FFN with shared
+// routing/dispatch (softmax or sigmoid top-k, optional renormalization, logit
+// softcap, e_score_correction_bias, group-limited top-k, routed scaling factor,
+// input-weighted routing, per-expert scaling, and ungated/sigmoid-gated shared
+// experts or parallel dense+MoE branches on gemma4), per-layer embeddings (PLE)
+// and layer_scalar (gemma4), position-dependent query scaling (ministral3,
+// llama4 NoPE temperature tuning), Granite scalar multipliers, and Cohere
+// logit_scale.
 package forward
 
 import (
@@ -77,16 +88,25 @@ type llamaLayer struct {
 	upBias             []float64    // optional bias for up/c_fc (GPT-2)
 	downWeight         weightMatrix
 	downBias           []float64        // optional bias for down/c_proj (GPT-2)
-	moe                *decoderMoELayer // non-nil on sparse MoE layers
+	moe                *decoderMoELayer // non-nil on C3 sparse MoE layers
+	gemma4MoE          *gemma4MoEBlock  // non-nil on Gemma 4 parallel dense+MoE layers
+	ple                *gemmaPLELayer   // non-nil on Gemma 4 E-model PLE layers
+	layerScalar        float64          // Gemma 4 per-layer output multiplier
 
-	numHeads       int                // per-layer query head count (Laguna supports varying head counts)
-	slidingWindow  int                // 0 means no sliding-window restriction
-	chunkSize      int                // 0 means no chunked-attention restriction (Llama 4)
-	useRoPE        bool               // false skips RoPE on this layer (SmolLM3/Cohere2/Flint/Llama 4 NoPE, GPT-2)
-	invFreq        []float64          // per-layer RoPE inverse frequencies (len = rotaryDim/2)
-	ropeAttnFactor float64            // cos/sin multiplier (1.0 except YaRN)
-	mropeLayout    config.MRoPELayout // 1D NeoX, 1D/3-stream pairwise (GPT-J/GLM-OCR/Llama 4), or chunked/interleaved M-RoPE
-	mropeStreams   []int              // per-pair position stream (0=T, 1=H, 2=W); nil for 1D RoPE
+	numHeads         int                // per-layer query head count (Laguna supports varying head counts)
+	numKVHeads       int                // per-layer KV head count (Gemma 4 global layers)
+	headDim          int                // per-layer head dim (Gemma 4 dual head dims)
+	intermediateSize int                // per-layer dense MLP width (Gemma 4 double-wide MLP)
+	vFromK           bool               // Gemma 4 K=V global layers (V = v_norm(k_proj))
+	isKVShared       bool               // Gemma 4 cross-layer KV sharing
+	kvShareSource    int                // source layer index when isKVShared is true
+	slidingWindow    int                // 0 means no sliding-window restriction
+	chunkSize        int                // 0 means no chunked-attention restriction (Llama 4)
+	useRoPE          bool               // false skips RoPE on this layer (SmolLM3/Cohere2/Flint/Llama 4 NoPE, GPT-2)
+	invFreq          []float64          // per-layer RoPE inverse frequencies (len = rotaryDim/2 or headDim/2)
+	ropeAttnFactor   float64            // cos/sin multiplier (1.0 except YaRN)
+	mropeLayout      config.MRoPELayout // 1D NeoX, 1D/3-stream pairwise (GPT-J/GLM-OCR/Llama 4), or chunked/interleaved M-RoPE
+	mropeStreams     []int              // per-pair position stream (0=T, 1=H, 2=W); nil for 1D RoPE
 }
 
 // Model holds a loaded decoder checkpoint with weight matrices backed by raw
@@ -96,6 +116,7 @@ type Model struct {
 	store         *safetensors.Store
 	embedTokens   safetensors.View
 	posEmbed      safetensors.View // learned absolute position embeddings (GPT-2 wpe)
+	ple           *gemmaPLEModel   // optional Gemma 4 model-level PLE weights
 	layers        []llamaLayer
 	finalNorm     []float64
 	finalNormBias []float64 // optional final LayerNorm bias (GPT-2 ln_f)
@@ -138,7 +159,7 @@ func (m *Model) LastLogitsWithPositions(inputIDs []int, positions [][3]int) ([]f
 	if err != nil {
 		return nil, err
 	}
-	return m.forwardEmbeds(x, positions, 1, 1, time.Now(), nil)
+	return m.forwardEmbedsWithIDs(x, inputIDs, positions, 1, 1, time.Now(), nil)
 }
 
 // defaultPositions builds scalar positions [pos, pos, pos] for a text-only
@@ -164,7 +185,7 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 	if err != nil {
 		return nil, err
 	}
-	return m.forwardEmbeds(x, defaultPositions(len(inputIDs)), step, totalSteps, start, onProgress)
+	return m.forwardEmbedsWithIDs(x, inputIDs, defaultPositions(len(inputIDs)), step, totalSteps, start, onProgress)
 }
 
 // forwardEmbeds runs the decoder stack over pre-embedded hidden states x and
@@ -184,6 +205,30 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 //
 // The scalars are 1.0 for every family except granite (see config.Llama).
 func (m *Model) forwardEmbeds(x [][]float64, positions [][3]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
+	return m.forwardEmbedsWithIDs(x, nil, positions, step, totalSteps, start, onProgress)
+}
+
+func (m *Model) forwardEmbedsWithIDs(x [][]float64, inputIDs []int, positions [][3]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
+	hidden, err := m.forwardHidden(x, inputIDs, positions, step, totalSteps, start, onProgress)
+	if err != nil {
+		return nil, err
+	}
+	// Only the last position's logits are needed, so the final norm and the LM head
+	// (the largest matrix in a small model) run on one vector.
+	logits := m.projectLogits(hidden[len(hidden)-1])
+	if onProgress != nil {
+		onProgress(Progress{
+			Kind: ProgressStep, Step: step, TotalSteps: totalSteps,
+			Layer: len(m.layers), TotalLayers: len(m.layers),
+			SeqLen: len(hidden), Elapsed: time.Since(start),
+		})
+	}
+	return logits, nil
+}
+
+// forwardHidden runs the transformer layer stack over pre-embedded hidden states
+// x (mutating x in place) and returns the pre-final-norm sequence states.
+func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([][]float64, error) {
 	if m.closed {
 		return nil, fmt.Errorf("model is closed")
 	}
@@ -207,38 +252,84 @@ func (m *Model) forwardEmbeds(x [][]float64, positions [][3]int, step, totalStep
 			return nil, fmt.Errorf("dynamic NTK RoPE for seq_len=%d > max_position_embeddings=%d is not implemented", seqLen, m.cfg.MaxPositionEmbeddings)
 		}
 	}
-	emit := func(kind ProgressKind, layer int) {
-		if onProgress != nil {
-			onProgress(Progress{
-				Kind: kind, Step: step, TotalSteps: totalSteps,
-				Layer: layer, TotalLayers: len(m.layers),
-				SeqLen: seqLen, Elapsed: time.Since(start),
-			})
+
+	var pleInputs [][][]float64
+	if m.ple != nil {
+		var err error
+		pleInputs, err = m.computePLEInputs(inputIDs, x)
+		if err != nil {
+			return nil, err
 		}
 	}
 
+	isKVSource := make([]bool, len(m.layers))
+	for l := range m.layers {
+		if m.layers[l].isKVShared {
+			isKVSource[m.layers[l].kvShareSource] = true
+		}
+	}
+	savedK := make([][][]float64, len(m.layers))
+	savedV := make([][][]float64, len(m.layers))
+
 	for l := range m.layers {
 		layer := &m.layers[l]
+		var srcK, srcV [][]float64
+		if layer.isKVShared {
+			srcK = savedK[layer.kvShareSource]
+			srcV = savedV[layer.kvShareSource]
+		}
 		if m.cfg.NormPlacement == config.NormParallel {
 			// Parallel attention + MLP sharing one input_layernorm (Cohere, Cohere2):
 			// hidden = residual + attn(norm(residual)) + mlp(norm(residual)).
 			h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
-			attnOut := m.attention(layer, h, positions)
+			attnOut, _, _ := m.attention(layer, h, positions, srcK, srcV)
 			mlpOut := m.mlp(layer, h)
 			addScaled(x, attnOut, m.cfg.ResidualMultiplier)
 			addScaled(x, mlpOut, m.cfg.ResidualMultiplier)
 		} else {
-			attnOut := m.attention(layer, m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias), positions)
+			attnOut, ks, vs := m.attention(layer, m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias), positions, srcK, srcV)
+			if isKVSource[l] {
+				savedK[l] = ks
+				savedV[l] = vs
+			}
 			addScaled(x, m.normIf(attnOut, layer.attnPostNorm, nil), m.cfg.ResidualMultiplier)
-			mlpOut := m.mlp(layer, m.normIf(x, layer.mlpPreNorm, layer.mlpPreNormBias))
-			addScaled(x, m.normIf(mlpOut, layer.mlpPostNorm, nil), m.cfg.ResidualMultiplier)
+			if layer.gemma4MoE != nil {
+				addScaled(x, evalGemma4ParallelFFN(x, layer, m.cfg), m.cfg.ResidualMultiplier)
+			} else {
+				mlpOut := m.mlp(layer, m.normIf(x, layer.mlpPreNorm, layer.mlpPreNormBias))
+				addScaled(x, m.normIf(mlpOut, layer.mlpPostNorm, nil), m.cfg.ResidualMultiplier)
+			}
 		}
-		emit(ProgressLayer, l+1)
+		if layer.ple != nil {
+			pleForLayer := make([][]float64, seqLen)
+			for pos := range seqLen {
+				pleForLayer[pos] = pleInputs[pos][l]
+			}
+			applyPLELayer(x, pleForLayer, layer.ple, m.cfg.HiddenAct, m.cfg.RMSNormEps)
+		}
+		if m.cfg.HasLayerScalar {
+			sc := layer.layerScalar
+			for pos := range x {
+				for d := range x[pos] {
+					x[pos][d] *= sc
+				}
+			}
+		}
+		if onProgress != nil {
+			onProgress(Progress{
+				Kind: ProgressLayer, Step: step, TotalSteps: totalSteps,
+				Layer: l + 1, TotalLayers: len(m.layers),
+				SeqLen: seqLen, Elapsed: time.Since(start),
+			})
+		}
 	}
+	return x, nil
+}
 
-	// Only the last position's logits are needed, so the final norm and the LM head
-	// (the largest matrix in a small model) run on one vector.
-	finalHidden := m.applyNorm(x[seqLen-1], m.finalNorm, m.finalNormBias)
+// projectLogits applies the final norm, LM head projection, optional logit
+// scaling, and optional final logit softcap to a single hidden vector.
+func (m *Model) projectLogits(h []float64) []float64 {
+	finalHidden := m.applyNorm(h, m.finalNorm, m.finalNormBias)
 	logits := linear(finalHidden, m.lmHead, nil, m.cfg.VocabSize, m.cfg.HiddenSize)
 	if m.cfg.LogitScale != 1.0 {
 		for i := range logits {
@@ -250,8 +341,10 @@ func (m *Model) forwardEmbeds(x [][]float64, positions [][3]int, step, totalStep
 			logits[i] /= m.cfg.LogitsScaling
 		}
 	}
-	emit(ProgressStep, len(m.layers))
-	return logits, nil
+	if m.cfg.FinalLogitSoftcap > 0 {
+		softcapInPlace(logits, m.cfg.FinalLogitSoftcap)
+	}
+	return logits
 }
 
 // addLearnedPosEmbed adds GPT-2's learned absolute position embedding row wpe[pos]
@@ -298,10 +391,14 @@ func (m *Model) embed(inputIDs []int) ([][]float64, error) {
 // applyNorm applies the model's configured normalization (RMSNorm, LayerNorm
 // with bias, or bias-free LayerNorm) to a single vector.
 func (m *Model) applyNorm(v, w, b []float64) []float64 {
-	if m.cfg.NormKind == config.NormRMS {
+	switch m.cfg.NormKind {
+	case config.NormRMS:
 		return rmsNorm(v, w, m.cfg.RMSNormEps)
+	case config.NormRMSAddOne:
+		return rmsNormAddOne(v, w, m.cfg.RMSNormEps)
+	default:
+		return layerNorm(v, w, b, m.cfg.LayerNormEps)
 	}
-	return layerNorm(v, w, b, m.cfg.LayerNormEps)
 }
 
 // normIf applies the model's norm with weight w (and optional bias b) to every
@@ -329,36 +426,63 @@ func (m *Model) normIf(x [][]float64, w, b []float64) [][]float64 {
 // post-RoPE query scaling (Ministral 3), scaled dot-product attention over
 // causalWindowStart(pos, slidingWindow)..pos inclusive, and optional head-wise
 // sigmoid output gating (Spark 2.5) before the output projection.
-func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int) [][]float64 {
+func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, srcK, srcV [][]float64) ([][]float64, [][]float64, [][]float64) {
 	seqLen := len(h)
 	hSize := m.cfg.HiddenSize
 	nHeads := layer.numHeads
-	nKV := m.cfg.NumKeyValueHeads
-	headDim := m.cfg.HeadDim
+	nKV := layer.numKVHeads
+	if nKV == 0 {
+		nKV = m.cfg.NumKeyValueHeads
+	}
+	headDim := layer.headDim
+	if headDim == 0 {
+		headDim = m.cfg.HeadDim
+	}
 	qDim := nHeads * headDim
 	kvDim := nKV * headDim
 	groupSize := nHeads / nKV
 
 	qs := linearBatch(h, layer.qWeight, layer.qBias, qDim, hSize)
-	ks := linearBatch(h, layer.kWeight, layer.kBias, kvDim, hSize)
-	vs := linearBatch(h, layer.vWeight, layer.vBias, kvDim, hSize)
-
-	applyQKNorm(qs, layer.qNorm, m.cfg.QKNorm, nHeads, headDim, m.cfg.RMSNormEps)
-	applyQKNorm(ks, layer.kNorm, m.cfg.QKNorm, nKV, headDim, m.cfg.RMSNormEps)
-
+	applyQKNorm(qs, layer.qNorm, m.cfg.QKNorm, m.cfg.NormKind, nHeads, headDim, m.cfg.RMSNormEps)
 	if layer.useRoPE {
 		for pos := range seqLen {
 			applyRoPE(qs[pos], nHeads, headDim, positions[pos], layer.invFreq, layer.ropeAttnFactor, layer.mropeLayout, layer.mropeStreams)
-			applyRoPE(ks[pos], nKV, headDim, positions[pos], layer.invFreq, layer.ropeAttnFactor, layer.mropeLayout, layer.mropeStreams)
 		}
 		if m.cfg.QKNorm == config.QKNormL2 {
 			applyL2QKNorm(qs, nHeads, headDim, m.cfg.RMSNormEps)
-			applyL2QKNorm(ks, nKV, headDim, m.cfg.RMSNormEps)
 		}
 	} else if m.cfg.AttnTempTuning {
 		scaleNoPEQueries(qs, m.cfg.AttnTempFloorScale, m.cfg.AttnTempScale)
 	}
 	scaleQueriesByPosition(qs, m.cfg.AttnQueryBeta, m.cfg.AttnQueryOrigPos)
+
+	var ks, vs [][]float64
+	if layer.isKVShared {
+		ks, vs = srcK, srcV
+	} else {
+		ks = linearBatch(h, layer.kWeight, layer.kBias, kvDim, hSize)
+		if layer.vFromK {
+			// Gemma 4 K=V: V comes from raw k_proj output before k_norm and RoPE.
+			vs = make([][]float64, seqLen)
+			for pos := range seqLen {
+				vs[pos] = append([]float64(nil), ks[pos]...)
+			}
+		} else {
+			vs = linearBatch(h, layer.vWeight, layer.vBias, kvDim, hSize)
+		}
+		applyQKNorm(ks, layer.kNorm, m.cfg.QKNorm, m.cfg.NormKind, nKV, headDim, m.cfg.RMSNormEps)
+		if layer.useRoPE {
+			for pos := range seqLen {
+				applyRoPE(ks[pos], nKV, headDim, positions[pos], layer.invFreq, layer.ropeAttnFactor, layer.mropeLayout, layer.mropeStreams)
+			}
+			if m.cfg.QKNorm == config.QKNormL2 {
+				applyL2QKNorm(ks, nKV, headDim, m.cfg.RMSNormEps)
+			}
+		}
+		if m.cfg.VNorm {
+			applyVNorm(vs, nKV, headDim, m.cfg.RMSNormEps)
+		}
+	}
 
 	attnOuts := make([][]float64, seqLen)
 	for pos := range seqLen {
@@ -373,6 +497,9 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int) 
 				t := start + k
 				kHead := ks[t][kvHead*headDim : (kvHead+1)*headDim]
 				scores[k] = dot(qHead, kHead) * m.cfg.AttentionScale
+			}
+			if m.cfg.AttnLogitSoftcap > 0 {
+				softcapInPlace(scores, m.cfg.AttnLogitSoftcap)
 			}
 			if layer.attnSinks != nil {
 				softmaxWithSinkInPlace(scores, layer.attnSinks[hd])
@@ -394,17 +521,21 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int) 
 	if layer.attnGateAct != config.AttnGateNone {
 		applyAttnOutputGate(attnOuts, h, layer.attnGateWeight, layer.attnGateAct, layer.attnGatePerElement, nHeads, headDim, hSize)
 	}
-	return linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, qDim)
+	return linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, qDim), ks, vs
 }
 
 // mlp is the feed-forward block: sparse MoE when layer.moe is set, a non-gated
 // dense MLP down(act(up(h))) with optional biases (GPT-2), or a gated GLU MLP
-// down(act(gate(h)) * up(h)) (SwiGLU for most families, exact-erf GeGLU for Spark 2.5).
+// down(act(gate(h)) * up(h)) (SwiGLU for most families, exact-erf GeGLU for Spark 2.5,
+// gelu_pytorch_tanh GeGLU for Gemma 1-4).
 func (m *Model) mlp(layer *llamaLayer, h [][]float64) [][]float64 {
 	if layer.moe != nil {
 		return m.moeMLP(layer.moe, h)
 	}
-	inter := m.cfg.IntermediateSize
+	inter := layer.intermediateSize
+	if inter == 0 {
+		inter = m.cfg.IntermediateSize
+	}
 	if m.cfg.NonGatedMLP {
 		mids := linearBatch(h, layer.upWeight, layer.upBias, inter, m.cfg.HiddenSize)
 		for pos := range mids {

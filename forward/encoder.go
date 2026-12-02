@@ -1,6 +1,7 @@
 // Bidirectional encoder forward pass (bert, roberta, xlm-roberta, nomic_bert,
-// gte), sentence-transformers pooling (mean, CLS, optional L2 normalization),
-// BERT sequence classification head (cross-encoder), and BERT MLM / SPLADE head.
+// gte, embedding_gemma2), sentence-transformers pooling (mean, CLS, optional L2
+// normalization), BERT sequence classification head (cross-encoder), and BERT
+// MLM / SPLADE head.
 
 package forward
 
@@ -70,6 +71,9 @@ type Encoder struct {
 
 	layers []encoderLayer
 
+	// Optional EmbeddingGemma 2 backbone (non-nil when cfg.ModelType == "embedding_gemma2").
+	gemma *gemmaEncoderModel
+
 	// Optional BertPooler (dense + tanh on token 0) and classification head
 	// (BertForSequenceClassification).
 	hasPooler        bool
@@ -128,6 +132,13 @@ func (e *Encoder) HiddenStatesWithTokenTypes(inputIDs, tokenTypeIDs []int) ([][]
 	}
 	if tokenTypeIDs != nil && len(tokenTypeIDs) != len(inputIDs) {
 		return nil, fmt.Errorf("tokenTypeIDs length (%d) != inputIDs length (%d)", len(tokenTypeIDs), len(inputIDs))
+	}
+	if e.gemma != nil {
+		if tokenTypeIDs != nil {
+			return nil, fmt.Errorf("token_type_ids is not used by embedding_gemma2")
+		}
+		hidden, _, err := e.forwardEmbeddingGemma2(inputIDs, false)
+		return hidden, err
 	}
 
 	x, err := e.embed(inputIDs, tokenTypeIDs)

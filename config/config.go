@@ -23,8 +23,7 @@ const (
 	// normalizes each sublayer's output before adding it back (Olmo 3).
 	NormPostOnly
 	// NormSandwich normalizes both the input and the output of attention and MLP
-	// (4 RMSNorms per layer: input_layernorm, post_self_attn_layernorm,
-	// post_attention_layernorm, post_mlp_layernorm — GLM-OCR).
+	// (4 RMSNorms per layer: GLM-OCR and Gemma 2/3/4).
 	NormSandwich
 	// NormParallel applies one shared input_layernorm and feeds its output to
 	// attention and MLP in parallel, summing both into the residual (Cohere, Cohere2).
@@ -36,8 +35,10 @@ const (
 type NormKind int
 
 const (
-	// NormRMS is RMSNorm without mean subtraction or bias (Llama and most decoders).
+	// NormRMS is RMSNorm without mean subtraction or bias (Llama, Gemma 4, and most decoders).
 	NormRMS NormKind = iota
+	// NormRMSAddOne is Gemma 1/2/3 RMSNorm multiplying by (1 + weight) instead of weight.
+	NormRMSAddOne
 	// NormLayer is standard LayerNorm with mean subtraction and bias (GPT-2).
 	NormLayer
 	// NormLayerNoBias is bias-free LayerNorm with mean subtraction and weight only (Cohere, Cohere2).
@@ -120,6 +121,15 @@ type LayerConfig struct {
 	// NumAttentionHeads is this layer's query head count (equals Llama.NumAttentionHeads
 	// except on Laguna models using num_attention_heads_per_layer).
 	NumAttentionHeads int
+	// NumKeyValueHeads is this layer's KV head count (equals Llama.NumKeyValueHeads
+	// except on Gemma 4 global layers using num_global_key_value_heads / per_layer_config).
+	NumKeyValueHeads int
+	// HeadDim is this layer's per-head width (equals Llama.HeadDim except on
+	// Gemma 4 global layers using global_head_dim / per_layer_config).
+	HeadDim int
+	// IntermediateSize is this layer's dense MLP width (equals Llama.IntermediateSize
+	// except on Gemma 4 KV-shared layers with use_double_wide_mlp=true).
+	IntermediateSize int
 	// SlidingWindow restricts attention at position pos to max(0, pos-SlidingWindow+1)..pos.
 	// Zero means no sliding-window restriction.
 	SlidingWindow int
@@ -132,6 +142,13 @@ type LayerConfig struct {
 	RoPE RoPE
 	// IsMoE reports whether this layer uses a sparse MoE FFN instead of a dense MLP.
 	IsMoE bool
+	// VFromK indicates Gemma 4 attention_k_eq_v on full_attention layers: no v_proj,
+	// value states are computed from the pre-norm/pre-RoPE k_proj output via v_norm.
+	VFromK bool
+	// IsKVShared indicates Gemma 4 cross-layer KV sharing: this layer has no k/v
+	// projections and reuses post-RoPE K and post-v_norm V from layer KVShareSource.
+	IsKVShared    bool
+	KVShareSource int
 }
 
 // Llama holds the resolved hyperparameters for a causal decoder (llama, qwen2,
@@ -171,6 +188,14 @@ type Llama struct {
 	LogitsScaling       float64 // divides the final logits (Granite)
 	LogitScale          float64 // multiplies the final logits (Cohere, Cohere2)
 
+	AttnLogitSoftcap        float64 // > 0 applies cap*tanh(score/cap) before causal mask (Gemma 2)
+	FinalLogitSoftcap       float64 // > 0 applies cap*tanh(logit/cap) on LM head output (Gemma 2/3/4)
+	VNorm                   bool    // weightless per-head RMSNorm on V (Gemma 4)
+	HasLayerScalar          bool    // per-layer scalar multiplier after FFN/PLE (Gemma 4)
+	ParallelMoEDense        bool    // parallel dense GeGLU + routed MoE FFN with extra norms (Gemma 4 MoE)
+	HiddenSizePerLayerInput int     // > 0 enables Gemma 4 per-layer embeddings (PLE)
+	VocabSizePerLayerInput  int     // PLE token embedding table vocab size (Gemma 4)
+
 	NormPlacement      NormPlacement
 	QKNorm             QKNormKind
 	AttnQueryBeta      float64 // Ministral 3 llama_4_scaling_beta (0 when unused)
@@ -207,12 +232,17 @@ func Parse(data []byte) (Llama, error) {
 		"granite", "smollm3", "ministral3", "olmo3",
 		"spark2_5", "glm_ocr", "qwen2_5_vl", "qwen3_vl",
 		"cohere", "cohere2", "gpt2",
-		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna":
+		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna",
+		"gemma", "gemma2", "gemma3", "gemma4":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4)", raw.ModelType)
 	}
 
 	logitScale, err := resolveC5Fields(&raw)
+	if err != nil {
+		return Llama{}, err
+	}
+	gemmaRes, err := resolveGemmaFields(&raw)
 	if err != nil {
 		return Llama{}, err
 	}
@@ -275,7 +305,7 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, err
 	}
 	var rmsEps, lnEps float64
-	if normKind == NormRMS {
+	if normKind == NormRMS || normKind == NormRMSAddOne {
 		rmsEps = normEps
 	} else {
 		lnEps = normEps
@@ -299,16 +329,16 @@ func Parse(data []byte) (Llama, error) {
 			attnBias = *raw.AttentionBias
 		}
 	}
-	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr" || raw.ModelType == "mixtral") {
+	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr" || raw.ModelType == "mixtral" || isGemmaModelType(raw.ModelType)) {
 		return Llama{}, fmt.Errorf("attention_bias=true is not implemented for %s", raw.ModelType)
 	}
 	if !attnBias && (raw.ModelType == "qwen2_5_vl" || raw.ModelType == "gpt2") {
 		return Llama{}, fmt.Errorf("attention_bias=false is not implemented for %s", raw.ModelType)
 	}
 
-	// SmolLM3Config, CohereConfig, Cohere2Config, and GPT2Config default
+	// SmolLM3Config, CohereConfig, Cohere2Config, GPT2Config, and Gemma 1-4 default
 	// tie_word_embeddings to true; every other supported family defaults to false.
-	tieEmbed := raw.ModelType == "smollm3" || raw.ModelType == "cohere" || raw.ModelType == "cohere2" || raw.ModelType == "gpt2"
+	tieEmbed := raw.ModelType == "smollm3" || raw.ModelType == "cohere" || raw.ModelType == "cohere2" || raw.ModelType == "gpt2" || isGemmaModelType(raw.ModelType)
 	if raw.TieWordEmbeddings != nil {
 		tieEmbed = *raw.TieWordEmbeddings
 	}
@@ -316,6 +346,12 @@ func Parse(data []byte) (Llama, error) {
 	embMul, attnScale, residMul, logitsScale, err := resolveGraniteScalars(&raw)
 	if err != nil {
 		return Llama{}, err
+	}
+	if isGemmaModelType(raw.ModelType) {
+		embMul = math.Sqrt(float64(raw.HiddenSize))
+		if gemmaRes.attnScale != 0 {
+			attnScale = gemmaRes.attnScale
+		}
 	}
 	if attnScale == 0 {
 		attnScale = 1.0 / math.Sqrt(float64(headDim))
@@ -333,7 +369,7 @@ func Parse(data []byte) (Llama, error) {
 		}
 	}
 
-	layers, summaryRoPE, queryBeta, queryOrigPos, err := resolveLayers(&raw, headDim, layerHeads, isMoE)
+	layers, summaryRoPE, queryBeta, queryOrigPos, err := resolveLayers(&raw, headDim, kvHeads, denseInter, layerHeads, isMoE)
 	if err != nil {
 		return Llama{}, err
 	}
@@ -347,14 +383,14 @@ func Parse(data []byte) (Llama, error) {
 	switch raw.ModelType {
 	case "olmo3":
 		normPlacement = NormPostOnly
-	case "glm_ocr":
+	case "glm_ocr", "gemma2", "gemma3", "gemma4":
 		normPlacement = NormSandwich
 	case "cohere", "cohere2":
 		normPlacement = NormParallel
 	}
 	qkNorm := QKNormNone
 	switch raw.ModelType {
-	case "qwen3", "qwen3_vl", "qwen3_moe", "flint", "laguna":
+	case "qwen3", "qwen3_vl", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4":
 		qkNorm = QKNormPerHead
 	case "olmo3":
 		qkNorm = QKNormWhole
@@ -369,41 +405,48 @@ func Parse(data []byte) (Llama, error) {
 	}
 
 	return Llama{
-		ModelType:             raw.ModelType,
-		VocabSize:             raw.VocabSize,
-		HiddenSize:            raw.HiddenSize,
-		NumHiddenLayers:       raw.NumHiddenLayers,
-		NumAttentionHeads:     raw.NumAttentionHeads,
-		NumKeyValueHeads:      kvHeads,
-		HeadDim:               headDim,
-		IntermediateSize:      denseInter,
-		MaxPositionEmbeddings: raw.MaxPositionEmbeddings,
-		NormKind:              normKind,
-		RMSNormEps:            rmsEps,
-		LayerNormEps:          lnEps,
-		RopeTheta:             summaryRoPE.Theta,
-		RopeType:              summaryRoPE.Type,
-		TieWordEmbeddings:     tieEmbed,
-		AttentionBias:         attnBias,
-		HiddenAct:             hiddenAct,
-		AttnOutputGate:        attnOutputGate,
-		AttnGateAct:           attnGateAct,
-		AttentionSinks:        raw.ModelType == "flint",
-		LearnedPosEmbed:       raw.ModelType == "gpt2",
-		NonGatedMLP:           raw.ModelType == "gpt2",
-		EmbeddingMultiplier:   embMul,
-		AttentionScale:        attnScale,
-		ResidualMultiplier:    residMul,
-		LogitsScaling:         logitsScale,
-		LogitScale:            logitScale,
-		NormPlacement:         normPlacement,
-		QKNorm:                qkNorm,
-		AttnQueryBeta:         queryBeta,
-		AttnQueryOrigPos:      queryOrigPos,
-		AttnTempTuning:        tempTuning,
-		AttnTempFloorScale:    tempFloor,
-		AttnTempScale:         tempScale,
-		MoE:                   moeCfg,
-		Layers:                layers,
+		ModelType:               raw.ModelType,
+		VocabSize:               raw.VocabSize,
+		HiddenSize:              raw.HiddenSize,
+		NumHiddenLayers:         raw.NumHiddenLayers,
+		NumAttentionHeads:       raw.NumAttentionHeads,
+		NumKeyValueHeads:        kvHeads,
+		HeadDim:                 headDim,
+		IntermediateSize:        denseInter,
+		MaxPositionEmbeddings:   raw.MaxPositionEmbeddings,
+		NormKind:                normKind,
+		RMSNormEps:              rmsEps,
+		LayerNormEps:            lnEps,
+		RopeTheta:               summaryRoPE.Theta,
+		RopeType:                summaryRoPE.Type,
+		TieWordEmbeddings:       tieEmbed,
+		AttentionBias:           attnBias,
+		HiddenAct:               hiddenAct,
+		AttnOutputGate:          attnOutputGate,
+		AttnGateAct:             attnGateAct,
+		AttentionSinks:          raw.ModelType == "flint",
+		LearnedPosEmbed:         raw.ModelType == "gpt2",
+		NonGatedMLP:             raw.ModelType == "gpt2",
+		EmbeddingMultiplier:     embMul,
+		AttentionScale:          attnScale,
+		ResidualMultiplier:      residMul,
+		LogitsScaling:           logitsScale,
+		LogitScale:              logitScale,
+		AttnLogitSoftcap:        gemmaRes.attnLogitSoftcap,
+		FinalLogitSoftcap:       gemmaRes.finalLogitSoftcap,
+		VNorm:                   gemmaRes.vNorm,
+		HasLayerScalar:          gemmaRes.hasLayerScalar,
+		ParallelMoEDense:        gemmaRes.parallelMoEDense,
+		HiddenSizePerLayerInput: gemmaRes.hiddenSizePerLayerInput,
+		VocabSizePerLayerInput:  gemmaRes.vocabSizePerLayerInput,
+		NormPlacement:           normPlacement,
+		QKNorm:                  qkNorm,
+		AttnQueryBeta:           queryBeta,
+		AttnQueryOrigPos:        queryOrigPos,
+		AttnTempTuning:          tempTuning,
+		AttnTempFloorScale:      tempFloor,
+		AttnTempScale:           tempScale,
+		MoE:                     moeCfg,
+		Layers:                  layers,
 	}, nil
 }

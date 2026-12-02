@@ -32,8 +32,8 @@ func resolveC5Fields(raw *rawLlamaConfig) (logitScale float64, err error) {
 		}
 	}
 
-	if raw.ModelType != "cohere2" && raw.SlidingWindowPattern != nil {
-		return 0, fmt.Errorf("sliding_window_pattern is only implemented for cohere2, not %q", raw.ModelType)
+	if raw.ModelType != "cohere2" && raw.ModelType != "gemma3" && raw.SlidingWindowPattern != nil {
+		return 0, fmt.Errorf("sliding_window_pattern is only implemented for cohere2 and gemma3, not %q", raw.ModelType)
 	}
 
 	if raw.ModelType != "cohere" && raw.ModelType != "cohere2" {
@@ -195,6 +195,16 @@ func resolveNormKindAndEps(raw *rawLlamaConfig) (NormKind, float64, error) {
 			return 0, 0, fmt.Errorf("layer_norm_eps must be positive, got %g", eps)
 		}
 		return NormLayerNoBias, eps, nil
+
+	case "gemma", "gemma2", "gemma3":
+		eps := defaultRMSNormEps(raw.ModelType)
+		if raw.RMSNormEps != nil {
+			eps = *raw.RMSNormEps
+		}
+		if math.IsNaN(eps) || math.IsInf(eps, 0) || eps <= 0 {
+			return 0, 0, fmt.Errorf("rms_norm_eps must be positive, got %g", eps)
+		}
+		return NormRMSAddOne, eps, nil
 
 	default:
 		eps := defaultRMSNormEps(raw.ModelType)

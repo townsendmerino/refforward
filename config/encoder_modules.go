@@ -18,14 +18,16 @@ type rawSTModule struct {
 }
 
 type rawPoolingConfig struct {
-	WordEmbeddingDimension       int   `json:"word_embedding_dimension"`
-	PoolingModeCLSToken          bool  `json:"pooling_mode_cls_token"`
-	PoolingModeMeanTokens        bool  `json:"pooling_mode_mean_tokens"`
-	PoolingModeMaxTokens         bool  `json:"pooling_mode_max_tokens"`
-	PoolingModeMeanSqrtLenTokens bool  `json:"pooling_mode_mean_sqrt_len_tokens"`
-	PoolingModeWeightedMean      bool  `json:"pooling_mode_weightedmean_tokens"`
-	PoolingModeLastToken         bool  `json:"pooling_mode_lasttoken"`
-	IncludePrompt                *bool `json:"include_prompt"`
+	WordEmbeddingDimension       int    `json:"word_embedding_dimension"`
+	EmbeddingDimension           int    `json:"embedding_dimension"`
+	PoolingMode                  string `json:"pooling_mode"`
+	PoolingModeCLSToken          bool   `json:"pooling_mode_cls_token"`
+	PoolingModeMeanTokens        bool   `json:"pooling_mode_mean_tokens"`
+	PoolingModeMaxTokens         bool   `json:"pooling_mode_max_tokens"`
+	PoolingModeMeanSqrtLenTokens bool   `json:"pooling_mode_mean_sqrt_len_tokens"`
+	PoolingModeWeightedMean      bool   `json:"pooling_mode_weightedmean_tokens"`
+	PoolingModeLastToken         bool   `json:"pooling_mode_lasttoken"`
+	IncludePrompt                *bool  `json:"include_prompt"`
 }
 
 type rawSpladePoolingConfig struct {
@@ -40,8 +42,22 @@ func ParsePoolingConfig(data []byte, hiddenSize int) (PoolingMode, error) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return PoolNone, fmt.Errorf("parse pooling config JSON: %w", err)
 	}
-	if raw.WordEmbeddingDimension > 0 && hiddenSize > 0 && raw.WordEmbeddingDimension != hiddenSize {
-		return PoolNone, fmt.Errorf("pooling word_embedding_dimension (%d) != hidden_size (%d)", raw.WordEmbeddingDimension, hiddenSize)
+	dim := raw.WordEmbeddingDimension
+	if dim == 0 {
+		dim = raw.EmbeddingDimension
+	}
+	if dim > 0 && hiddenSize > 0 && dim != hiddenSize {
+		return PoolNone, fmt.Errorf("pooling word_embedding_dimension (%d) != hidden_size (%d)", dim, hiddenSize)
+	}
+	if raw.PoolingMode != "" {
+		switch raw.PoolingMode {
+		case "mean":
+			raw.PoolingModeMeanTokens = true
+		case "cls":
+			raw.PoolingModeCLSToken = true
+		default:
+			return PoolNone, fmt.Errorf("pooling_mode=%q is not implemented (only mean and cls)", raw.PoolingMode)
+		}
 	}
 	if raw.PoolingModeMaxTokens {
 		return PoolNone, fmt.Errorf("pooling_mode_max_tokens=true is not implemented")
@@ -82,6 +98,7 @@ func parseModulesDir(dir string, data []byte, hiddenSize int) (PoolingMode, bool
 
 	switch mods[0].Type {
 	case "sentence_transformers.models.Transformer",
+		"sentence_transformers.base.modules.transformer.Transformer",
 		"sentence_transformers.sparse_encoder.models.MLMTransformer":
 		if mods[0].Path != "" && mods[0].Path != "." {
 			return PoolNone, false, fmt.Errorf("transformer module path=%q is not implemented (expected root)", mods[0].Path)
@@ -95,7 +112,8 @@ func parseModulesDir(dir string, data []byte, hiddenSize int) (PoolingMode, bool
 	for i := 1; i < len(mods); i++ {
 		m := mods[i]
 		switch m.Type {
-		case "sentence_transformers.models.Pooling":
+		case "sentence_transformers.models.Pooling",
+			"sentence_transformers.sentence_transformer.modules.pooling.Pooling":
 			if pooling != PoolNone {
 				return PoolNone, false, fmt.Errorf("duplicate pooling module %q", m.Type)
 			}
@@ -113,7 +131,8 @@ func parseModulesDir(dir string, data []byte, hiddenSize int) (PoolingMode, bool
 			}
 			pooling = mode
 
-		case "sentence_transformers.models.Normalize":
+		case "sentence_transformers.models.Normalize",
+			"sentence_transformers.base.modules.normalize.Normalize":
 			if pooling == PoolNone {
 				return PoolNone, false, fmt.Errorf("sentence-transformers Normalize module before Pooling is not implemented")
 			}

@@ -24,6 +24,47 @@ func rmsNorm(x, w []float64, eps float64) []float64 {
 	return y
 }
 
+// rmsNormAddOne computes Gemma 1/2/3's zero-centered RMSNorm:
+// y_i = (x_i / sqrt(mean(x^2) + eps)) * (1.0 + w_i).
+func rmsNormAddOne(x, w []float64, eps float64) []float64 {
+	var sumSq float64
+	for _, v := range x {
+		sumSq += float64(v * v)
+	}
+	invRMS := 1.0 / math.Sqrt(sumSq/float64(len(x))+eps)
+	y := make([]float64, len(x))
+	for i := range x {
+		y[i] = x[i] * invRMS * (1.0 + w[i])
+	}
+	return y
+}
+
+// rmsNormNoScale computes weightless RMSNorm: y_i = x_i / sqrt(mean(x^2) + eps)
+// (Gemma 4 v_norm and router.norm).
+func rmsNormNoScale(x []float64, eps float64) []float64 {
+	var sumSq float64
+	for _, v := range x {
+		sumSq += float64(v * v)
+	}
+	invRMS := 1.0 / math.Sqrt(sumSq/float64(len(x))+eps)
+	y := make([]float64, len(x))
+	for i := range x {
+		y[i] = x[i] * invRMS
+	}
+	return y
+}
+
+// softcapInPlace applies cap * tanh(v / cap) to every element of xs when cap > 0
+// (Gemma 2 attention softcap and Gemma 2/3/4 final logit softcap).
+func softcapInPlace(xs []float64, cap float64) {
+	if cap <= 0 {
+		return
+	}
+	for i, v := range xs {
+		xs[i] = fmath.Tanh(v/cap) * cap
+	}
+}
+
 // layerNorm computes y_i = ((x_i - mean(x)) / sqrt(var(x) + eps)) * w_i + b_i,
 // matching PyTorch nn.LayerNorm (population variance over the last dimension).
 // w and b may be nil (meaning ones and zeros respectively).

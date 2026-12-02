@@ -34,6 +34,23 @@ func validateDecodeMeta(meta orderedObject, cfg config.Llama) error {
 			if err := validateNestedConfig(f.Key, f.Raw, cfg); err != nil {
 				return err
 			}
+		case "ffn_widths":
+			var got []int
+			if err := json.Unmarshal(f.Raw, &got); err != nil {
+				return fmt.Errorf("meta.ffn_widths: expected integer array: %w", err)
+			}
+			if len(got) != len(cfg.Layers) {
+				return fmt.Errorf("meta.ffn_widths len = %d, checkpoint has %d layers", len(got), len(cfg.Layers))
+			}
+			for l, w := range got {
+				want := cfg.Layers[l].IntermediateSize
+				if want == 0 {
+					want = cfg.IntermediateSize
+				}
+				if w != want {
+					return fmt.Errorf("meta.ffn_widths[%d] = %d, checkpoint has %d", l, w, want)
+				}
+			}
 		}
 	}
 	return nil

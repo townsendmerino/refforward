@@ -23,6 +23,26 @@ func ropeInvFreq(rotaryDim int, theta float64) []float64 {
 	return inv
 }
 
+// proportionalInvFreq returns Gemma 4's proportional partial RoPE inverse
+// frequencies (_compute_proportional_rope_parameters in HF modeling_rope_utils.py).
+// Unlike standard partial RoPE, the exponent denominator is the full headDim,
+// the returned slice spans all headDim/2 pairs (so NeoX rotate_half pairs
+// (i, i+headDim/2) across the full head), and trailing pairs past ropeAngles
+// carry zero frequency (identity rotation).
+func proportionalInvFreq(headDim int, r config.RoPE) []float64 {
+	half := headDim / 2
+	ropeAngles := r.RotaryDim / 2
+	factor := r.Factor
+	if factor == 0 {
+		factor = 1.0
+	}
+	inv := make([]float64, half)
+	for i := range ropeAngles {
+		inv[i] = (1.0 / fmath.Pow(r.Theta, float64(2*i)/float64(headDim))) / factor
+	}
+	return inv
+}
+
 // yarnMScale computes YaRN's temperature factor, 0.1*mscale*ln(scale) + 1.0
 // (or 1.0 when scale <= 1), from Peng et al. (2023) as implemented in Hugging
 // Face's modeling_rope_utils._compute_yarn_parameters.

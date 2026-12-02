@@ -52,7 +52,7 @@ func (m *Model) LastLogitsWithEmbeds(inputIDs []int, positions [][3]int, patches
 	if err != nil {
 		return nil, err
 	}
-	return m.forwardEmbeds(x, pos, 1, 1, time.Now(), onProgress)
+	return m.forwardEmbedsWithIDs(x, inputIDs, pos, 1, 1, time.Now(), onProgress)
 }
 
 // GreedyContinueWithEmbeds computes promptIDs' last-position logits under
@@ -75,7 +75,7 @@ func (m *Model) GreedyContinueWithEmbeds(promptIDs []int, positions [][3]int, pa
 	if err != nil {
 		return nil, nil, err
 	}
-	lastLogits, err := m.forwardEmbeds(x, pos, 1, totalSteps, start, onProgress)
+	lastLogits, err := m.forwardEmbedsWithIDs(x, promptIDs, pos, 1, totalSteps, start, onProgress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -100,7 +100,7 @@ func (m *Model) GreedyContinueWithEmbeds(promptIDs []int, positions [][3]int, pa
 		if err != nil {
 			return nil, nil, err
 		}
-		logits, err := m.forwardEmbeds(xStep, curPos, step, totalSteps, start, onProgress)
+		logits, err := m.forwardEmbedsWithIDs(xStep, curIDs, curPos, step, totalSteps, start, onProgress)
 		if err != nil {
 			return nil, nil, err
 		}
