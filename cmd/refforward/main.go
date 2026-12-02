@@ -2,9 +2,18 @@
 // Face safetensors checkpoint and writes a golden JSON (or .json.gz) file.
 //
 // With no subcommand it runs a decoder on -prompt-ids and writes the last-token
-// logits and a greedy continuation. `refforward encode` runs an encoder on the
-// cases of an inputs file and writes each case's hidden states and pooled
-// embedding (see EncodeInputs and EncodeGolden).
+// logits and a greedy continuation.
+//
+// `refforward encode` runs a bidirectional encoder checkpoint on every case of
+// an inputs JSON file (`{"meta": {...}, "ids_field": "input_ids", "cases": [{...}]}`),
+// copying `meta` keys to the top level in input order (validating known checkpoint
+// and shape fields against config.json) and passing each case's fields through in
+// input order followed by the computed fields selected by `-emit` (`name=quantity`
+// pairs: `len`, `hidden`, `pooled`, `pooled_raw`, `pooled_l2`, `pooled_norm`,
+// `cls_raw`, `cls_l2`, `cls_norm`, `mean_raw`, `mean_l2`, `mean_norm`, `score`,
+// `splade_terms`, `splade_weights`; default `L=len,hidden=hidden,embedding=pooled`).
+// Legacy inputs files without `meta` (`EncodeInputs`) keep v0.4.0's `EncodeGolden`
+// format byte-identically.
 package main
 
 import (
