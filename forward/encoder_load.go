@@ -1,5 +1,5 @@
-// Checkpoint loading for BERT-style bidirectional encoders (bert, roberta,
-// xlm-roberta) and their optional classification and MLM/SPLADE heads.
+// Checkpoint loading for bidirectional encoders (bert, roberta, xlm-roberta,
+// nomic_bert, gte) and their optional classification and MLM/SPLADE heads.
 
 package forward
 
@@ -54,39 +54,75 @@ func loadEncoderFromStore(cfg config.Encoder, store *safetensors.Store) (*Encode
 	if err != nil {
 		return nil, err
 	}
-	posEmb, err := viewTensor(store, pfx+"embeddings.position_embeddings.weight", cfg.MaxPositionEmbeddings, hSize)
+
+	var posEmb safetensors.View
+	hasPosEmbed := cfg.PosType == config.EncPosAbsolute
+	if hasPosEmbed {
+		posEmb, err = viewTensor(store, pfx+"embeddings.position_embeddings.weight", cfg.MaxPositionEmbeddings, hSize)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var typeEmb safetensors.View
+	hasTypeEmbed := cfg.TypeVocabSize > 0
+	if hasTypeEmbed {
+		typeEmb, err = viewTensor(store, pfx+"embeddings.token_type_embeddings.weight", cfg.TypeVocabSize, hSize)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	embLNPrefix := pfx + "embeddings.LayerNorm."
+	if cfg.ModelType == "nomic_bert" {
+		embLNPrefix = pfx + "emb_ln."
+	}
+	embedLN, err := readTensor(store, embLNPrefix+"weight", hSize)
 	if err != nil {
 		return nil, err
 	}
-	typeEmb, err := viewTensor(store, pfx+"embeddings.token_type_embeddings.weight", cfg.TypeVocabSize, hSize)
-	if err != nil {
-		return nil, err
-	}
-	embedLN, err := readTensor(store, pfx+"embeddings.LayerNorm.weight", hSize)
-	if err != nil {
-		return nil, err
-	}
-	embedLNBias, err := readTensor(store, pfx+"embeddings.LayerNorm.bias", hSize)
+	embedLNBias, err := readTensor(store, embLNPrefix+"bias", hSize)
 	if err != nil {
 		return nil, err
 	}
 
 	layers := make([]encoderLayer, cfg.NumHiddenLayers)
 	for i := range cfg.NumHiddenLayers {
-		lpfx := fmt.Sprintf("%sencoder.layer.%d.", pfx, i)
-		if err := loadEncoderLayer(store, lpfx, hSize, interSize, &layers[i]); err != nil {
-			return nil, err
+		switch cfg.ModelType {
+		case "nomic_bert":
+			lpfx := fmt.Sprintf("%sencoder.layers.%d.", pfx, i)
+			if err := loadNomicLayer(cfg, store, lpfx, i, &layers[i]); err != nil {
+				return nil, err
+			}
+		case "gte":
+			lpfx := fmt.Sprintf("%sencoder.layer.%d.", pfx, i)
+			if err := loadGTELayer(cfg, store, lpfx, &layers[i]); err != nil {
+				return nil, err
+			}
+		default:
+			lpfx := fmt.Sprintf("%sencoder.layer.%d.", pfx, i)
+			if err := loadEncoderLayer(store, lpfx, hSize, interSize, &layers[i]); err != nil {
+				return nil, err
+			}
 		}
+	}
+
+	var invFreq []float64
+	if cfg.PosType == config.EncPosRoPE {
+		invFreq = ropeInvFreq(cfg.RotaryDim, cfg.RopeTheta)
 	}
 
 	enc := &Encoder{
 		cfg:                 cfg,
 		store:               store,
 		wordEmbeddings:      wordEmb,
+		hasPosEmbed:         hasPosEmbed,
 		positionEmbeddings:  posEmb,
+		hasTypeEmbed:        hasTypeEmbed,
 		tokenTypeEmbeddings: typeEmb,
 		embedLN:             embedLN,
 		embedLNBias:         embedLNBias,
+		invFreq:             invFreq,
 		layers:              layers,
 	}
 
@@ -134,19 +170,23 @@ func loadEncoderFromStore(cfg config.Encoder, store *safetensors.Store) (*Encode
 }
 
 // encoderTensorPrefix detects whether backbone weights are stored bare
-// ("embeddings.*") or wrapped under "bert." / "roberta.".
+// ("embeddings.*") or wrapped under a model prefix ("bert.", "roberta.", "gte.").
 func encoderTensorPrefix(modelType string, store *safetensors.Store) (string, error) {
 	if store.Has("embeddings.word_embeddings.weight") {
 		return "", nil
 	}
 	switch modelType {
-	case "bert":
+	case "bert", "nomic_bert":
 		if store.Has("bert.embeddings.word_embeddings.weight") {
 			return "bert.", nil
 		}
 	case "roberta", "xlm-roberta":
 		if store.Has("roberta.embeddings.word_embeddings.weight") {
 			return "roberta.", nil
+		}
+	case "gte":
+		if store.Has("gte.embeddings.word_embeddings.weight") {
+			return "gte.", nil
 		}
 	}
 	return "", fmt.Errorf("missing encoder word_embeddings tensor for model_type %q", modelType)

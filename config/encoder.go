@@ -1,5 +1,5 @@
 // Hugging Face config.json and sentence-transformers module/pooling parsing for
-// BERT-style bidirectional encoders (bert, roberta, xlm-roberta).
+// bidirectional text encoders (bert, roberta, xlm-roberta, nomic_bert, gte).
 
 package config
 
@@ -10,6 +10,39 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+)
+
+// EncoderPosType identifies how an encoder injects token positions.
+type EncoderPosType int
+
+const (
+	// EncPosAbsolute adds learned absolute position embeddings before layer 0
+	// (BERT, RoBERTa, XLM-R, and absolute-position Nomic/GTE configs).
+	EncPosAbsolute EncoderPosType = iota
+	// EncPosRoPE rotates Q and K per layer using Rotary Position Embeddings
+	// (nomic_bert with rotary_emb_fraction > 0, gte with position_embedding_type="rope").
+	EncPosRoPE
+)
+
+// EncoderMLPType identifies whether a dense encoder layer uses a plain 2-layer
+// MLP or a gated GLU MLP.
+type EncoderMLPType int
+
+const (
+	// EncMLPDense computes out(act(inter(x))) (BERT, RoBERTa, XLM-R, Nomic dense GELU).
+	EncMLPDense EncoderMLPType = iota
+	// EncMLPGated computes down(act(gate(x)) * up(x)) (Nomic SwiGLU/GeGLU, GTE GeGLU).
+	EncMLPGated
+)
+
+// EncoderLayerNormType identifies the normalization layer used in an encoder.
+type EncoderLayerNormType int
+
+const (
+	// EncNormLayerNorm is standard nn.LayerNorm with weight and bias.
+	EncNormLayerNorm EncoderLayerNormType = iota
+	// EncNormRMSNorm is RMSNorm without mean subtraction or bias.
+	EncNormRMSNorm
 )
 
 // PoolingMode identifies how a sentence-transformers encoder reduces per-token
@@ -43,9 +76,9 @@ func (m PoolingMode) String() string {
 	}
 }
 
-// Encoder holds the resolved hyperparameters for a bidirectional BERT-style
-// encoder (bert, roberta, xlm-roberta) and any sentence-transformers pooling /
-// normalization modules declared alongside config.json.
+// Encoder holds the resolved hyperparameters for a bidirectional encoder
+// (bert, roberta, xlm-roberta, nomic_bert, gte) and any sentence-transformers
+// pooling / normalization modules declared alongside config.json.
 type Encoder struct {
 	ModelType             string
 	Architectures         []string
@@ -58,15 +91,44 @@ type Encoder struct {
 	MaxPositionEmbeddings int
 	TypeVocabSize         int
 	LayerNormEps          float64
+	LayerNormType         EncoderLayerNormType
+	PreNorm               bool
 	HiddenAct             Activation
 	PadTokenID            int
-	// PositionOffset is 0 for bert (position IDs 0..L-1) and PadTokenID+1 for
-	// roberta / xlm-roberta (where non-pad tokens start at pad_token_id+1).
+	// PositionOffset is 0 for bert/nomic_bert/gte (position IDs 0..L-1) and
+	// PadTokenID+1 for roberta / xlm-roberta (where non-pad tokens start at
+	// pad_token_id+1).
 	PositionOffset    int
+	PosType           EncoderPosType
+	RopeTheta         float64
+	RotaryDim         int     // leading channels of head_dim rotated when PosType == EncPosRoPE
+	RopeInterleaved   bool    // GPT-J adjacent pairs (2i,2i+1) when true; NeoX half-split when false
+	RopeScalingFactor float64 // Nomic Dynamic NTK scaling factor (0 when unused)
+	MaxTrainedPos     int     // Nomic max_trained_positions threshold for Dynamic NTK
+
+	PackQKV     bool // fused Wqkv (nomic_bert) or packed qkv_proj (gte)
+	QKVProjBias bool // whether Q/K/V and O projections carry biases
+	MLPType     EncoderMLPType
+	MLPFC1Bias  bool // whether fc1/fc11/fc12/intermediate carry bias
+	MLPFC2Bias  bool // whether fc2/down_proj/output carry bias
+
+	// Sparse MoE settings (nomic-embed-text-v2-moe: layer i is MoE iff
+	// MoEEveryNLayers > 0 && i%MoEEveryNLayers == 1).
+	NumExperts                int
+	MoETopK                   int
+	MoEEveryNLayers           int
+	MoENormalizeExpertWeights float64 // 0 disables top-k renormalization; p > 0 divides by Lp norm
+
 	TieWordEmbeddings bool
 	NumLabels         int
 	Pooling           PoolingMode
 	Normalize         bool
+}
+
+// IsMoELayer reports whether layer index layerIdx uses an MoE FFN instead of
+// a dense MLP (matching NomicBertEncoder: i % moe_every_n_layers == 1).
+func (e Encoder) IsMoELayer(layerIdx int) bool {
+	return e.MoEEveryNLayers > 0 && layerIdx%e.MoEEveryNLayers == 1
 }
 
 type rawEncoderConfig struct {
@@ -129,17 +191,31 @@ func LoadEncoderDir(dir string) (Encoder, error) {
 }
 
 // ParseEncoder decodes and validates a Hugging Face config.json for supported
-// BERT-style encoder families (bert, roberta, xlm-roberta).
+// bidirectional encoder families (bert, roberta, xlm-roberta, nomic_bert, gte).
 func ParseEncoder(data []byte) (Encoder, error) {
-	var raw rawEncoderConfig
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var head struct {
+		ModelType string `json:"model_type"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
 		return Encoder{}, fmt.Errorf("parse encoder config JSON: %w", err)
 	}
 
-	switch raw.ModelType {
+	switch head.ModelType {
 	case "bert", "roberta", "xlm-roberta":
+		return parseBertFamilyEncoder(data)
+	case "nomic_bert":
+		return parseNomicBertEncoder(data)
+	case "gte":
+		return parseGTEEncoder(data)
 	default:
-		return Encoder{}, fmt.Errorf("unsupported encoder model_type %q (supported: bert, roberta, xlm-roberta)", raw.ModelType)
+		return Encoder{}, fmt.Errorf("unsupported encoder model_type %q (supported: bert, roberta, xlm-roberta, nomic_bert, gte)", head.ModelType)
+	}
+}
+
+func parseBertFamilyEncoder(data []byte) (Encoder, error) {
+	var raw rawEncoderConfig
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return Encoder{}, fmt.Errorf("parse encoder config JSON: %w", err)
 	}
 
 	if raw.IsDecoder != nil && *raw.IsDecoder {
@@ -248,156 +324,16 @@ func ParseEncoder(data []byte) (Encoder, error) {
 		MaxPositionEmbeddings: raw.MaxPositionEmbeddings,
 		TypeVocabSize:         typeVocabSize,
 		LayerNormEps:          eps,
+		LayerNormType:         EncNormLayerNorm,
 		HiddenAct:             ActGELU,
 		PadTokenID:            padTokenID,
 		PositionOffset:        posOffset,
+		PosType:               EncPosAbsolute,
+		QKVProjBias:           true,
+		MLPType:               EncMLPDense,
+		MLPFC1Bias:            true,
+		MLPFC2Bias:            true,
 		TieWordEmbeddings:     tieEmbed,
 		NumLabels:             numLabels,
 	}, nil
-}
-
-type rawSTModule struct {
-	Idx  int    `json:"idx"`
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Type string `json:"type"`
-}
-
-type rawPoolingConfig struct {
-	WordEmbeddingDimension       int   `json:"word_embedding_dimension"`
-	PoolingModeCLSToken          bool  `json:"pooling_mode_cls_token"`
-	PoolingModeMeanTokens        bool  `json:"pooling_mode_mean_tokens"`
-	PoolingModeMaxTokens         bool  `json:"pooling_mode_max_tokens"`
-	PoolingModeMeanSqrtLenTokens bool  `json:"pooling_mode_mean_sqrt_len_tokens"`
-	PoolingModeWeightedMean      bool  `json:"pooling_mode_weightedmean_tokens"`
-	PoolingModeLastToken         bool  `json:"pooling_mode_lasttoken"`
-	IncludePrompt                *bool `json:"include_prompt"`
-}
-
-type rawSpladePoolingConfig struct {
-	PoolingStrategy    string `json:"pooling_strategy"`
-	ActivationFunction string `json:"activation_function"`
-}
-
-// ParsePoolingConfig decodes and validates a sentence-transformers
-// 1_Pooling/config.json file, rejecting unimplemented pooling modes by name.
-func ParsePoolingConfig(data []byte, hiddenSize int) (PoolingMode, error) {
-	var raw rawPoolingConfig
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return PoolNone, fmt.Errorf("parse pooling config JSON: %w", err)
-	}
-	if raw.WordEmbeddingDimension > 0 && hiddenSize > 0 && raw.WordEmbeddingDimension != hiddenSize {
-		return PoolNone, fmt.Errorf("pooling word_embedding_dimension (%d) != hidden_size (%d)", raw.WordEmbeddingDimension, hiddenSize)
-	}
-	if raw.PoolingModeMaxTokens {
-		return PoolNone, fmt.Errorf("pooling_mode_max_tokens=true is not implemented")
-	}
-	if raw.PoolingModeMeanSqrtLenTokens {
-		return PoolNone, fmt.Errorf("pooling_mode_mean_sqrt_len_tokens=true is not implemented")
-	}
-	if raw.PoolingModeWeightedMean {
-		return PoolNone, fmt.Errorf("pooling_mode_weightedmean_tokens=true is not implemented")
-	}
-	if raw.PoolingModeLastToken {
-		return PoolNone, fmt.Errorf("pooling_mode_lasttoken=true is not implemented")
-	}
-	if raw.IncludePrompt != nil && !*raw.IncludePrompt {
-		return PoolNone, fmt.Errorf("include_prompt=false is not implemented")
-	}
-	if raw.PoolingModeCLSToken && raw.PoolingModeMeanTokens {
-		return PoolNone, fmt.Errorf("multiple pooling modes enabled simultaneously (cls and mean) is not implemented")
-	}
-	switch {
-	case raw.PoolingModeMeanTokens:
-		return PoolMean, nil
-	case raw.PoolingModeCLSToken:
-		return PoolCLS, nil
-	default:
-		return PoolNone, fmt.Errorf("no supported pooling mode enabled in pooling config")
-	}
-}
-
-func parseModulesDir(dir string, data []byte, hiddenSize int) (PoolingMode, bool, error) {
-	var mods []rawSTModule
-	if err := json.Unmarshal(data, &mods); err != nil {
-		return PoolNone, false, fmt.Errorf("parse modules.json: %w", err)
-	}
-	if len(mods) == 0 {
-		return PoolNone, false, fmt.Errorf("modules.json is empty")
-	}
-
-	switch mods[0].Type {
-	case "sentence_transformers.models.Transformer",
-		"sentence_transformers.sparse_encoder.models.MLMTransformer":
-		if mods[0].Path != "" && mods[0].Path != "." {
-			return PoolNone, false, fmt.Errorf("transformer module path=%q is not implemented (expected root)", mods[0].Path)
-		}
-	default:
-		return PoolNone, false, fmt.Errorf("unsupported sentence-transformers module[0] type %q", mods[0].Type)
-	}
-
-	pooling := PoolNone
-	normalize := false
-	for i := 1; i < len(mods); i++ {
-		m := mods[i]
-		switch m.Type {
-		case "sentence_transformers.models.Pooling":
-			if pooling != PoolNone {
-				return PoolNone, false, fmt.Errorf("duplicate pooling module %q", m.Type)
-			}
-			if m.Path == "" {
-				return PoolNone, false, fmt.Errorf("pooling module missing path")
-			}
-			cfgPath := filepath.Join(dir, m.Path, "config.json")
-			raw, err := os.ReadFile(cfgPath)
-			if err != nil {
-				return PoolNone, false, fmt.Errorf("read pooling config %s: %w", cfgPath, err)
-			}
-			mode, err := ParsePoolingConfig(raw, hiddenSize)
-			if err != nil {
-				return PoolNone, false, fmt.Errorf("%s: %w", cfgPath, err)
-			}
-			pooling = mode
-
-		case "sentence_transformers.models.Normalize":
-			if pooling == PoolNone {
-				return PoolNone, false, fmt.Errorf("sentence-transformers Normalize module before Pooling is not implemented")
-			}
-			if pooling == PoolSpladeMax {
-				return PoolNone, false, fmt.Errorf("sentence-transformers Normalize module after SpladePooling is not implemented")
-			}
-			normalize = true
-
-		case "sentence_transformers.sparse_encoder.models.SpladePooling":
-			if pooling != PoolNone {
-				return PoolNone, false, fmt.Errorf("duplicate pooling module %q", m.Type)
-			}
-			// Some SPLADE checkpoints (e.g. splade-cocondenser-ensembledistil) list
-			// 1_SpladePooling in modules.json without shipping a subdir config.json;
-			// when present, validate strategy and activation.
-			if m.Path != "" {
-				cfgPath := filepath.Join(dir, m.Path, "config.json")
-				raw, err := os.ReadFile(cfgPath)
-				if err == nil {
-					var sc rawSpladePoolingConfig
-					if err := json.Unmarshal(raw, &sc); err != nil {
-						return PoolNone, false, fmt.Errorf("parse %s: %w", cfgPath, err)
-					}
-					if sc.PoolingStrategy != "" && sc.PoolingStrategy != "max" {
-						return PoolNone, false, fmt.Errorf("SpladePooling pooling_strategy=%q is not implemented (only max)", sc.PoolingStrategy)
-					}
-					if sc.ActivationFunction != "" && sc.ActivationFunction != "relu" {
-						return PoolNone, false, fmt.Errorf("SpladePooling activation_function=%q is not implemented (only relu)", sc.ActivationFunction)
-					}
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return PoolNone, false, fmt.Errorf("read %s: %w", cfgPath, err)
-				}
-			}
-			pooling = PoolSpladeMax
-
-		default:
-			return PoolNone, false, fmt.Errorf("unsupported sentence-transformers module %q", m.Type)
-		}
-	}
-	return pooling, normalize, nil
 }

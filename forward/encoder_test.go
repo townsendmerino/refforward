@@ -23,8 +23,32 @@ func requireEncoderModelDir(t *testing.T, subdir string) string {
 		t.Skipf("REFFORWARD_MODELS_DIR is not set; skipping opt-in encoder anchor (missing checkpoint dir %q)", subdir)
 	}
 	dir := filepath.Join(root, subdir)
-	if _, err := os.Stat(dir); err != nil {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		t.Skipf("checkpoint directory %s not found: %v", dir, err)
+	}
+	for _, ent := range entries {
+		if filepath.Ext(ent.Name()) == ".part" {
+			t.Skipf("checkpoint directory %s download incomplete (found %s)", dir, ent.Name())
+		}
+	}
+	indexPath := filepath.Join(dir, "model.safetensors.index.json")
+	if rawIdx, err := os.ReadFile(indexPath); err == nil {
+		var idx struct {
+			WeightMap map[string]string `json:"weight_map"`
+		}
+		if err := json.Unmarshal(rawIdx, &idx); err != nil {
+			t.Fatalf("parse %s: %v", indexPath, err)
+		}
+		for _, shard := range idx.WeightMap {
+			if _, err := os.Stat(filepath.Join(dir, shard)); err != nil {
+				t.Skipf("checkpoint directory %s missing shard %s: %v", dir, shard, err)
+			}
+		}
+		return dir
+	}
+	if _, err := os.Stat(filepath.Join(dir, "model.safetensors")); err != nil {
+		t.Skipf("checkpoint directory %s missing model.safetensors: %v", dir, err)
 	}
 	return dir
 }

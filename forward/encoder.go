@@ -1,5 +1,5 @@
-// Bidirectional BERT-style encoder forward pass (bert, roberta, xlm-roberta),
-// sentence-transformers pooling (mean, CLS, optional L2 normalization),
+// Bidirectional encoder forward pass (bert, roberta, xlm-roberta, nomic_bert,
+// gte), sentence-transformers pooling (mean, CLS, optional L2 normalization),
 // BERT sequence classification head (cross-encoder), and BERT MLM / SPLADE head.
 
 package forward
@@ -7,15 +7,15 @@ package forward
 import (
 	"fmt"
 	"math"
-	"slices"
 
 	"github.com/townsendmerino/refforward/config"
 	"github.com/townsendmerino/refforward/internal/fmath"
 	"github.com/townsendmerino/refforward/safetensors"
 )
 
-// encoderLayer holds one post-LayerNorm BERT/RoBERTa/XLM-R encoder block's
-// weights. Matrices are views into the checkpoint, never copies.
+// encoderLayer holds one post-norm bidirectional encoder block's weights.
+// Matrices are zero-copy views into the checkpoint (including row-range slices
+// of fused/packed QKV or up_gate projections).
 type encoderLayer struct {
 	qWeight    weightMatrix
 	qBias      []float64
@@ -28,26 +28,45 @@ type encoderLayer struct {
 	attnLN     []float64
 	attnLNBias []float64
 
+	// Dense MLP (BERT / RoBERTa / XLM-R / Nomic dense GELU):
+	//   out(act(inter(x)))
 	interWeight weightMatrix
 	interBias   []float64
-	outWeight   weightMatrix
-	outBias     []float64
-	outLN       []float64
-	outLNBias   []float64
+	// Gated MLP (Nomic SwiGLU/GeGLU: up=fc11, gate=fc12; GTE GeGLU: up_gate=[up||gate]):
+	//   out(up(x) * act(gate(x)))
+	upWeight   weightMatrix
+	upBias     []float64
+	gateWeight weightMatrix
+	gateBias   []float64
+	// Output projection shared by dense and gated MLPs.
+	outWeight weightMatrix
+	outBias   []float64
+
+	// Optional Nomic-MoE FFN (non-nil on odd layers of nomic-embed-text-v2-moe).
+	moe *encoderMoELayer
+
+	outLN     []float64
+	outLNBias []float64
 }
 
-// Encoder holds a loaded bidirectional BERT-style encoder checkpoint (bert,
-// roberta, xlm-roberta) and any optional head weights present in the checkpoint
-// (pooler + sequence classifier for cross-encoders, or BERT MLM head for SPLADE).
+// Encoder holds a loaded bidirectional encoder checkpoint (bert, roberta,
+// xlm-roberta, nomic_bert, gte) and any optional head weights present in the
+// checkpoint (pooler + sequence classifier for cross-encoders, or BERT MLM head
+// for SPLADE).
 type Encoder struct {
 	cfg   config.Encoder
 	store *safetensors.Store
 
 	wordEmbeddings      safetensors.View
+	hasPosEmbed         bool
 	positionEmbeddings  safetensors.View
+	hasTypeEmbed        bool
 	tokenTypeEmbeddings safetensors.View
 	embedLN             []float64
 	embedLNBias         []float64
+
+	// Precomputed static RoPE inverse frequencies when cfg.PosType == EncPosRoPE.
+	invFreq []float64
 
 	layers []encoderLayer
 
@@ -125,64 +144,118 @@ func (e *Encoder) HiddenStatesWithTokenTypes(inputIDs, tokenTypeIDs []int) ([][]
 
 		attnOut := e.attention(layer, x)
 		for pos := range x {
-			x[pos] = layerNorm(addVectors(attnOut[pos], x[pos]), layer.attnLN, layer.attnLNBias, eps)
+			x[pos] = applyEncoderNorm(addVectors(attnOut[pos], x[pos]), layer.attnLN, layer.attnLNBias, eps, e.cfg.LayerNormType)
 		}
 
-		inter := linearBatch(x, layer.interWeight, layer.interBias, interSize, hSize)
-		for pos := range inter {
-			for i := range interSize {
-				inter[pos][i] = gelu(inter[pos][i])
+		var mlpOut [][]float64
+		switch {
+		case layer.moe != nil:
+			mlpOut = e.moeMLP(layer.moe, x)
+		case e.cfg.MLPType == config.EncMLPGated:
+			// Gated GLU MLP: out(up(x) * act(gate(x))).
+			// Nomic SwiGLU/GeGLU: up=fc11, gate=fc12; GTE GeGLU: up_gate=[up||gate].
+			up := linearBatch(x, layer.upWeight, layer.upBias, interSize, hSize)
+			gate := linearBatch(x, layer.gateWeight, layer.gateBias, interSize, hSize)
+			for pos := range up {
+				for i := range interSize {
+					up[pos][i] *= applyEncoderAct(gate[pos][i], e.cfg.HiddenAct)
+				}
 			}
+			mlpOut = linearBatch(up, layer.outWeight, layer.outBias, hSize, interSize)
+		default:
+			// Dense MLP: out(act(inter(x))).
+			inter := linearBatch(x, layer.interWeight, layer.interBias, interSize, hSize)
+			for pos := range inter {
+				for i := range interSize {
+					inter[pos][i] = applyEncoderAct(inter[pos][i], e.cfg.HiddenAct)
+				}
+			}
+			mlpOut = linearBatch(inter, layer.outWeight, layer.outBias, hSize, interSize)
 		}
-		mlpOut := linearBatch(inter, layer.outWeight, layer.outBias, hSize, interSize)
 		for pos := range x {
-			x[pos] = layerNorm(addVectors(mlpOut[pos], x[pos]), layer.outLN, layer.outLNBias, eps)
+			x[pos] = applyEncoderNorm(addVectors(mlpOut[pos], x[pos]), layer.outLN, layer.outLNBias, eps, e.cfg.LayerNormType)
 		}
 	}
 	return x, nil
 }
 
+func applyEncoderNorm(x, w, b []float64, eps float64, kind config.EncoderLayerNormType) []float64 {
+	if kind == config.EncNormRMSNorm {
+		return rmsNorm(x, w, eps)
+	}
+	return layerNorm(x, w, b, eps)
+}
+
+func applyEncoderAct(x float64, act config.Activation) float64 {
+	if act == config.ActSiLU {
+		return silu(x)
+	}
+	return gelu(x)
+}
+
 // embed builds the initial encoder hidden states:
-// LayerNorm((word_embeddings[id] + token_type_embeddings[tt]) + position_embeddings[pos]).
+// Norm(word_embeddings[id] [+ token_type_embeddings[tt]] [+ position_embeddings[pos]]).
 func (e *Encoder) embed(inputIDs, tokenTypeIDs []int) ([][]float64, error) {
 	seqLen := len(inputIDs)
 	hSize := e.cfg.HiddenSize
 
-	posIDs := e.positionIDs(inputIDs)
+	var posIDs []int
+	if e.hasPosEmbed {
+		posIDs = e.positionIDs(inputIDs)
+	}
 	wordRow := make([]float64, hSize)
-	typeRow := make([]float64, hSize)
-	posRow := make([]float64, hSize)
+	var typeRow, posRow []float64
+	if e.hasTypeEmbed {
+		typeRow = make([]float64, hSize)
+	}
+	if e.hasPosEmbed {
+		posRow = make([]float64, hSize)
+	}
 
 	x := make([][]float64, seqLen)
 	for pos, id := range inputIDs {
 		if id < 0 || id >= e.cfg.VocabSize {
 			return nil, fmt.Errorf("token id %d at pos %d out of vocab range [0, %d)", id, pos, e.cfg.VocabSize)
 		}
-		tt := 0
-		if tokenTypeIDs != nil {
-			tt = tokenTypeIDs[pos]
-		}
-		if tt < 0 || tt >= e.cfg.TypeVocabSize {
-			return nil, fmt.Errorf("token_type_id %d at pos %d out of range [0, %d)", tt, pos, e.cfg.TypeVocabSize)
-		}
-		pid := posIDs[pos]
-		if pid < 0 || pid >= e.cfg.MaxPositionEmbeddings {
-			return nil, fmt.Errorf("position id %d at pos %d out of range [0, %d)", pid, pos, e.cfg.MaxPositionEmbeddings)
-		}
-
 		if err := e.wordEmbeddings.DecodeFloat64(wordRow, id*hSize); err != nil {
 			return nil, fmt.Errorf("decode word embedding %d: %w", id, err)
 		}
-		if err := e.tokenTypeEmbeddings.DecodeFloat64(typeRow, tt*hSize); err != nil {
-			return nil, fmt.Errorf("decode token_type embedding %d: %w", tt, err)
+		if e.hasTypeEmbed {
+			tt := 0
+			if tokenTypeIDs != nil {
+				tt = tokenTypeIDs[pos]
+			}
+			// GteEmbeddings clamps token_type_ids to 0 when type_vocab_size < 2.
+			if e.cfg.ModelType == "gte" && e.cfg.TypeVocabSize < 2 {
+				tt = 0
+			}
+			if tt < 0 || tt >= e.cfg.TypeVocabSize {
+				return nil, fmt.Errorf("token_type_id %d at pos %d out of range [0, %d)", tt, pos, e.cfg.TypeVocabSize)
+			}
+			if err := e.tokenTypeEmbeddings.DecodeFloat64(typeRow, tt*hSize); err != nil {
+				return nil, fmt.Errorf("decode token_type embedding %d: %w", tt, err)
+			}
 		}
-		if err := e.positionEmbeddings.DecodeFloat64(posRow, pid*hSize); err != nil {
-			return nil, fmt.Errorf("decode position embedding %d: %w", pid, err)
+		if e.hasPosEmbed {
+			pid := posIDs[pos]
+			if pid < 0 || pid >= e.cfg.MaxPositionEmbeddings {
+				return nil, fmt.Errorf("position id %d at pos %d out of range [0, %d)", pid, pos, e.cfg.MaxPositionEmbeddings)
+			}
+			if err := e.positionEmbeddings.DecodeFloat64(posRow, pid*hSize); err != nil {
+				return nil, fmt.Errorf("decode position embedding %d: %w", pid, err)
+			}
 		}
 
 		sum := make([]float64, hSize)
 		for i := range hSize {
-			sum[i] = (wordRow[i] + typeRow[i]) + posRow[i]
+			v := wordRow[i]
+			if e.hasTypeEmbed {
+				v += typeRow[i]
+			}
+			if e.hasPosEmbed {
+				v += posRow[i]
+			}
+			sum[i] = v
 		}
 		x[pos] = layerNorm(sum, e.embedLN, e.embedLNBias, e.cfg.LayerNormEps)
 	}
@@ -227,6 +300,19 @@ func (e *Encoder) attention(layer *encoderLayer, h [][]float64) [][]float64 {
 	ks := linearBatch(h, layer.kWeight, layer.kBias, hSize, hSize)
 	vs := linearBatch(h, layer.vWeight, layer.vBias, hSize, hSize)
 
+	if e.cfg.PosType == config.EncPosRoPE {
+		invFreq := e.ropeInvFreqForLen(seqLen)
+		layout := config.MRoPENone
+		if e.cfg.RopeInterleaved {
+			layout = config.MRoPEPairwise
+		}
+		for pos := range seqLen {
+			p := [3]int{pos, 0, 0}
+			applyRoPE(qs[pos], nHeads, headDim, p, invFreq, 1.0, layout, nil)
+			applyRoPE(ks[pos], nHeads, headDim, p, invFreq, 1.0, layout, nil)
+		}
+	}
+
 	attnOuts := make([][]float64, seqLen)
 	for pos := range seqLen {
 		attnOut := make([]float64, hSize)
@@ -254,6 +340,21 @@ func (e *Encoder) attention(layer *encoderLayer, h [][]float64) [][]float64 {
 	return linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, hSize)
 }
 
+// ropeInvFreqForLen returns the RoPE inverse frequencies for a sequence of
+// length seqLen. Static RoPE reuses e.invFreq; Nomic Dynamic NTK recomputes
+// the scaled base when seqLen exceeds max_trained_positions.
+func (e *Encoder) ropeInvFreqForLen(seqLen int) []float64 {
+	if e.cfg.RopeScalingFactor > 0 && seqLen > e.cfg.MaxTrainedPos {
+		sf := e.cfg.RopeScalingFactor
+		ratio := float64(seqLen) / float64(e.cfg.MaxTrainedPos)
+		factor := float64(sf*ratio) - (sf - 1.0)
+		d := float64(e.cfg.RotaryDim)
+		base := e.cfg.RopeTheta * fmath.Pow(factor, d/(d-2.0))
+		return ropeInvFreq(e.cfg.RotaryDim, base)
+	}
+	return e.invFreq
+}
+
 // addVectors returns a + b elementwise as a new slice.
 func addVectors(a, b []float64) []float64 {
 	out := make([]float64, len(a))
@@ -261,140 +362,4 @@ func addVectors(a, b []float64) []float64 {
 		out[i] = a[i] + b[i]
 	}
 	return out
-}
-
-// Embed runs the encoder forward pass on inputIDs and applies the sentence
-// pooling and optional L2 normalization configured in modules.json /
-// 1_Pooling/config.json.
-func (e *Encoder) Embed(inputIDs []int) ([]float64, error) {
-	if e.cfg.Pooling != config.PoolMean && e.cfg.Pooling != config.PoolCLS {
-		return nil, fmt.Errorf("Embed requires mean or cls pooling, got %s", e.cfg.Pooling)
-	}
-	hidden, err := e.HiddenStates(inputIDs)
-	if err != nil {
-		return nil, err
-	}
-	return PoolHiddenStates(hidden, e.cfg.Pooling, e.cfg.Normalize)
-}
-
-// PoolHiddenStates reduces per-token hidden states [seqLen, hiddenSize] into a
-// single embedding vector using mode (PoolMean or PoolCLS) and optionally L2
-// normalizes it (matching sentence-transformers Normalize: v / max(||v||_2, 1e-12)).
-func PoolHiddenStates(hidden [][]float64, mode config.PoolingMode, normalize bool) ([]float64, error) {
-	if len(hidden) == 0 || len(hidden[0]) == 0 {
-		return nil, fmt.Errorf("hidden states must be non-empty")
-	}
-	hSize := len(hidden[0])
-	var pooled []float64
-	switch mode {
-	case config.PoolCLS:
-		pooled = slices.Clone(hidden[0])
-	case config.PoolMean:
-		pooled = make([]float64, hSize)
-		for pos := range hidden {
-			for d := range hSize {
-				pooled[d] += hidden[pos][d]
-			}
-		}
-		invLen := 1.0 / float64(len(hidden))
-		for d := range hSize {
-			pooled[d] *= invLen
-		}
-	default:
-		return nil, fmt.Errorf("unsupported sentence pooling mode %s", mode)
-	}
-
-	if normalize {
-		norm := math.Sqrt(dot(pooled, pooled))
-		denom := max(norm, 1e-12)
-		for d := range hSize {
-			pooled[d] /= denom
-		}
-	}
-	return pooled, nil
-}
-
-// Classify runs a BertForSequenceClassification cross-encoder forward pass:
-//
-//	hidden = encoder(inputIDs, tokenTypeIDs)
-//	pooled = tanh(pooler.dense(hidden[0]))
-//	logits = classifier(pooled)
-func (e *Encoder) Classify(inputIDs, tokenTypeIDs []int) ([]float64, error) {
-	if e.closed {
-		return nil, fmt.Errorf("encoder is closed")
-	}
-	if !e.hasClassifier || !e.hasPooler {
-		return nil, fmt.Errorf("model does not have a BERT sequence classification head")
-	}
-	hidden, err := e.HiddenStatesWithTokenTypes(inputIDs, tokenTypeIDs)
-	if err != nil {
-		return nil, err
-	}
-	hSize := e.cfg.HiddenSize
-	pooled := linear(hidden[0], e.poolerWeight, e.poolerBias, hSize, hSize)
-	for i := range pooled {
-		pooled[i] = fmath.Tanh(pooled[i])
-	}
-	return linear(pooled, e.classifierWeight, e.classifierBias, e.cfg.NumLabels, hSize), nil
-}
-
-// MLMLogits runs a BertForMaskedLM forward pass, returning per-token vocabulary
-// logits of shape [len(inputIDs), vocab_size]:
-//
-//	hidden = encoder(inputIDs, tokenTypeIDs)
-//	h      = LayerNorm(gelu(transform.dense(hidden)))
-//	logits = decoder(h)
-func (e *Encoder) MLMLogits(inputIDs, tokenTypeIDs []int) ([][]float64, error) {
-	if e.closed {
-		return nil, fmt.Errorf("encoder is closed")
-	}
-	if !e.hasMLMHead {
-		return nil, fmt.Errorf("model does not have a BERT MLM head")
-	}
-	hidden, err := e.HiddenStatesWithTokenTypes(inputIDs, tokenTypeIDs)
-	if err != nil {
-		return nil, err
-	}
-	hSize := e.cfg.HiddenSize
-	h := linearBatch(hidden, e.mlmTransformWeight, e.mlmTransformBias, hSize, hSize)
-	for pos := range h {
-		for i := range hSize {
-			h[pos][i] = gelu(h[pos][i])
-		}
-		h[pos] = layerNorm(h[pos], e.mlmTransformLN, e.mlmTransformLNBias, e.cfg.LayerNormEps)
-	}
-	return linearBatch(h, e.mlmDecoderWeight, e.mlmDecoderBias, e.cfg.VocabSize, hSize), nil
-}
-
-// SPLADE runs the SPLADE sparse expansion head over inputIDs:
-//
-//	logits = MLMLogits(inputIDs, nil)                     [L, V]
-//	vec[v] = max_{t=0..L-1} log(1 + max(0, logits[t][v])) [V]
-//
-// Returns the sorted nonzero vocabulary term IDs and their weights.
-func (e *Encoder) SPLADE(inputIDs []int) (terms []int, weights []float64, err error) {
-	logits, err := e.MLMLogits(inputIDs, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	vocab := e.cfg.VocabSize
-	maxVals := make([]float64, vocab)
-	for pos := range logits {
-		row := logits[pos]
-		for v := range vocab {
-			if row[v] > 0 {
-				val := fmath.Log1p(row[v])
-				if val > maxVals[v] {
-					maxVals[v] = val
-				}
-			}
-		}
-	}
-	for v, val := range maxVals {
-		if val > 0 {
-			terms = append(terms, v)
-			weights = append(weights, val)
-		}
-	}
-	return terms, weights, nil
 }

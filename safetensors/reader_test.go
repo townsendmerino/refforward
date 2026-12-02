@@ -122,6 +122,48 @@ func TestReadSingleDTypes(t *testing.T) {
 	if got.DType != "F16" || !slices.Equal(got.Shape, []int{1, 3}) || !slices.Equal(got.Data, wantF16) {
 		t.Fatalf("F16 tensor = %+v, want shape [1 3] data %v", got, wantF16)
 	}
+
+	// F64 + I64 file (e.g. Model2Vec weights and mapping).
+	f64Buf := make([]byte, 16)
+	binary.LittleEndian.PutUint64(f64Buf[0:8], math.Float64bits(0.125))
+	binary.LittleEndian.PutUint64(f64Buf[8:16], math.Float64bits(-3.75))
+	i64Buf := make([]byte, 16)
+	binary.LittleEndian.PutUint64(i64Buf[0:8], 42)
+	binary.LittleEndian.PutUint64(i64Buf[8:16], ^uint64(6)) // -7 in two's complement
+	f64Path := filepath.Join(dir, "f64_i64.safetensors")
+	writeTestSafetensors(t, f64Path, []testTensorSpec{
+		{name: "d", dtype: "F64", shape: []int{2}, raw: f64Buf},
+		{name: "m", dtype: "I64", shape: []int{2}, raw: i64Buf},
+	})
+	stF64, err := OpenFile(f64Path)
+	if err != nil {
+		t.Fatalf("OpenFile(f64_i64): %v", err)
+	}
+	defer stF64.Close()
+	got, err = stF64.Read("d")
+	if err != nil {
+		t.Fatalf("Read(d): %v", err)
+	}
+	wantF64 := []float64{0.125, -3.75}
+	if got.DType != "F64" || !slices.Equal(got.Shape, []int{2}) || !slices.Equal(got.Data, wantF64) {
+		t.Fatalf("F64 tensor = %+v, want shape [2] data %v", got, wantF64)
+	}
+	vm, err := stF64.View("m")
+	if err != nil {
+		t.Fatalf("View(m): %v", err)
+	}
+	gotI64, err := vm.Int64()
+	if err != nil {
+		t.Fatalf("Int64(m): %v", err)
+	}
+	wantI64 := []int64{42, -7}
+	if !slices.Equal(gotI64, wantI64) {
+		t.Fatalf("I64 data = %v, want %v", gotI64, wantI64)
+	}
+	vd, _ := stF64.View("d")
+	if _, err := vd.Int64(); err == nil {
+		t.Fatalf("Int64 on F64 tensor succeeded, want error")
+	}
 }
 
 func TestOpenDirSharded(t *testing.T) {

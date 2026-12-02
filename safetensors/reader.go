@@ -41,11 +41,11 @@ type View struct {
 }
 
 // DecodeFloat64 decodes len(dst) elements starting at element index elemOffset
-// into dst. Only F32, BF16, and F16 views are supported.
+// into dst. Only F64, F32, BF16, and F16 views are supported.
 func (v View) DecodeFloat64(dst []float64, elemOffset int) error {
 	elemBytes, ok := floatDTypeSize(v.DType)
 	if !ok {
-		return fmt.Errorf("tensor %q: unsupported dtype %q (want F32, BF16, or F16)", v.Name, v.DType)
+		return fmt.Errorf("tensor %q: unsupported dtype %q (want F64, F32, BF16, or F16)", v.Name, v.DType)
 	}
 	if elemOffset < 0 {
 		return fmt.Errorf("tensor %q: negative element offset %d", v.Name, elemOffset)
@@ -60,6 +60,11 @@ func (v View) DecodeFloat64(dst []float64, elemOffset int) error {
 	}
 	raw := v.Raw[byteStart : byteStart+byteLen]
 	switch v.DType {
+	case "F64":
+		for i := range dst {
+			bits := binary.LittleEndian.Uint64(raw[i*8 : i*8+8])
+			dst[i] = math.Float64frombits(bits)
+		}
 	case "F32":
 		for i := range dst {
 			bits := binary.LittleEndian.Uint32(raw[i*4 : i*4+4])
@@ -123,7 +128,7 @@ func (v View) SliceRows(rowStart, rowEnd int) (View, error) {
 func (v View) Float64() ([]float64, error) {
 	elemBytes, ok := floatDTypeSize(v.DType)
 	if !ok {
-		return nil, fmt.Errorf("tensor %q: unsupported dtype %q (want F32, BF16, or F16)", v.Name, v.DType)
+		return nil, fmt.Errorf("tensor %q: unsupported dtype %q (want F64, F32, BF16, or F16)", v.Name, v.DType)
 	}
 	if len(v.Raw)%elemBytes != 0 {
 		return nil, fmt.Errorf("tensor %q: raw byte length %d not divisible by %d", v.Name, len(v.Raw), elemBytes)
@@ -131,6 +136,22 @@ func (v View) Float64() ([]float64, error) {
 	data := make([]float64, len(v.Raw)/elemBytes)
 	if err := v.DecodeFloat64(data, 0); err != nil {
 		return nil, err
+	}
+	return data, nil
+}
+
+// Int64 decodes an I64 tensor view into a newly allocated int64 slice.
+func (v View) Int64() ([]int64, error) {
+	if v.DType != "I64" {
+		return nil, fmt.Errorf("tensor %q: unsupported dtype %q (want I64)", v.Name, v.DType)
+	}
+	if len(v.Raw)%8 != 0 {
+		return nil, fmt.Errorf("tensor %q: raw byte length %d not divisible by 8", v.Name, len(v.Raw))
+	}
+	n := len(v.Raw) / 8
+	data := make([]int64, n)
+	for i := range n {
+		data[i] = int64(binary.LittleEndian.Uint64(v.Raw[i*8 : i*8+8]))
 	}
 	return data, nil
 }
@@ -360,6 +381,8 @@ func parseHeader(path string, data []byte) (map[string]tensorEntry, error) {
 
 func floatDTypeSize(dtype string) (int, bool) {
 	switch dtype {
+	case "F64":
+		return 8, true
 	case "F32":
 		return 4, true
 	case "BF16", "F16":
@@ -458,7 +481,7 @@ func (s *Store) View(name string) (View, error) {
 	}, nil
 }
 
-// Read decodes the named tensor (F32, BF16, or F16) into float64 values.
+// Read decodes the named tensor (F64, F32, BF16, or F16) into float64 values.
 func (s *Store) Read(name string) (Tensor, error) {
 	v, err := s.View(name)
 	if err != nil {
