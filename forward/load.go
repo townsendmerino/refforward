@@ -53,6 +53,14 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		return nil, err
 	}
 
+	var posEmbed safetensors.View
+	if cfg.LearnedPosEmbed {
+		posEmbed, err = viewTensor(store, basePfx+"wpe.weight", cfg.MaxPositionEmbeddings, cfg.HiddenSize)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	layers := make([]llamaLayer, cfg.NumHiddenLayers)
 	for i := range cfg.NumHiddenLayers {
 		pfx := fmt.Sprintf("%slayers.%d.", basePfx, i)
@@ -63,6 +71,8 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 			err = loadInternLM2Layer(cfg, store, pfx, &layers[i])
 		case "spark2_5":
 			err = loadSpark25Layer(cfg, store, pfx, &layers[i])
+		case "gpt2":
+			err = loadGPT2Layer(cfg, store, fmt.Sprintf("%sh.%d.", basePfx, i), &layers[i])
 		default:
 			err = loadStandardLayer(cfg, store, pfx, &layers[i])
 		}
@@ -93,6 +103,13 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 	if err != nil {
 		return nil, err
 	}
+	var finalNormBias []float64
+	if cfg.NormKind == config.NormLayer {
+		finalNormBias, err = readTensor(store, basePfx+"ln_f.bias", cfg.HiddenSize)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	lmHead := contigMatrix(embed)
 	if !cfg.TieWordEmbeddings {
@@ -104,25 +121,33 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 	}
 
 	return &Model{
-		cfg:         cfg,
-		store:       store,
-		embedTokens: embed,
-		layers:      layers,
-		finalNorm:   finalNorm,
-		lmHead:      lmHead,
+		cfg:           cfg,
+		store:         store,
+		embedTokens:   embed,
+		posEmbed:      posEmbed,
+		layers:        layers,
+		finalNorm:     finalNorm,
+		finalNormBias: finalNormBias,
+		lmHead:        lmHead,
 	}, nil
 }
 
 // textTensorNames returns the layer prefix and top-level embedding, final-norm,
 // and LM-head tensor names for modelType. Multimodal checkpoints store text
 // weights under either "model.language_model." (GLM-OCR, Qwen3-VL, v5 Qwen2.5-VL)
-// or "model." (v4 Qwen2.5-VL).
+// or "model." (v4 Qwen2.5-VL); GPT-2 checkpoints store weights under either
+// "transformer." (GPT2LMHeadModel) or no prefix (GPT2Model / Hub gpt2).
 func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embedName, normName, lmHeadName string) {
 	switch modelType {
 	case "internlm2":
 		return "model.", "model.tok_embeddings.weight", "model.norm.weight", "output.weight"
 	case "spark2_5":
 		return "model.", "model.embedding.weight", "model.norm.weight", "lm_head.weight"
+	case "gpt2":
+		if store.Has("transformer.wte.weight") {
+			return "transformer.", "transformer.wte.weight", "transformer.ln_f.weight", "lm_head.weight"
+		}
+		return "", "wte.weight", "ln_f.weight", "lm_head.weight"
 	case "glm_ocr", "qwen2_5_vl", "qwen3_vl":
 		if store.Has("model.language_model.embed_tokens.weight") {
 			return "model.language_model.", "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight"
@@ -173,6 +198,12 @@ func loadStandardLayer(cfg config.Llama, store *safetensors.Store, pfx string, l
 			return err
 		}
 		if l.mlpPostNorm, err = readTensor(store, pfx+"post_mlp_layernorm.weight", cfg.HiddenSize); err != nil {
+			return err
+		}
+	case config.NormParallel:
+		// Cohere / Cohere2 parallel block: one shared bias-free input_layernorm
+		// feeds both self_attn and mlp, with no post_attention_layernorm.
+		if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
 			return err
 		}
 	}
@@ -249,186 +280,6 @@ func loadStandardLayer(cfg config.Llama, store *safetensors.Store, pfx string, l
 		return err
 	}
 	l.downWeight = contigMatrix(v)
-	return nil
-}
-
-// loadSpark25Layer reads Spark 2.5's layout: fused self_attn.q_k_v_proj
-// ([Q || K || V]), optional head-wise output gate self_attn.g_proj ([nHeads, hidden]),
-// self_attn.out_proj, and standard separate MLP weights.
-func loadSpark25Layer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
-	qDim := cfg.NumAttentionHeads * cfg.HeadDim
-	var err error
-
-	if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
-		return err
-	}
-	if err := loadFusedQKV(cfg, store, pfx+"self_attn.q_k_v_proj.weight", l); err != nil {
-		return err
-	}
-	if cfg.AttnOutputGate {
-		gv, err := viewTensor(store, pfx+"self_attn.g_proj.weight", cfg.NumAttentionHeads, cfg.HiddenSize)
-		if err != nil {
-			return err
-		}
-		l.attnGateWeight = contigMatrix(gv)
-		l.hasAttnGate = true
-	}
-	oView, err := viewTensor(store, pfx+"self_attn.out_proj.weight", cfg.HiddenSize, qDim)
-	if err != nil {
-		return err
-	}
-	l.oWeight = contigMatrix(oView)
-
-	if l.mlpPreNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
-		return err
-	}
-	v, err := viewTensor(store, pfx+"mlp.gate_proj.weight", cfg.IntermediateSize, cfg.HiddenSize)
-	if err != nil {
-		return err
-	}
-	l.gateWeight = contigMatrix(v)
-	if v, err = viewTensor(store, pfx+"mlp.up_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
-		return err
-	}
-	l.upWeight = contigMatrix(v)
-	if v, err = viewTensor(store, pfx+"mlp.down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize); err != nil {
-		return err
-	}
-	l.downWeight = contigMatrix(v)
-	return nil
-}
-
-// loadPhi3Layer splits Phi-3's fused self_attn.qkv_proj ([Q || K || V]) and
-// mlp.gate_up_proj ([gate || up]) into zero-copy row-range views.
-func loadPhi3Layer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
-	qDim := cfg.NumAttentionHeads * cfg.HeadDim
-	var err error
-
-	if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
-		return err
-	}
-	if err := loadFusedQKV(cfg, store, pfx+"self_attn.qkv_proj.weight", l); err != nil {
-		return err
-	}
-
-	oView, err := viewTensor(store, pfx+"self_attn.o_proj.weight", cfg.HiddenSize, qDim)
-	if err != nil {
-		return err
-	}
-	l.oWeight = contigMatrix(oView)
-
-	if l.mlpPreNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
-		return err
-	}
-	if err := loadFusedGateUp(cfg, store, pfx+"mlp.gate_up_proj.weight", l); err != nil {
-		return err
-	}
-
-	downView, err := viewTensor(store, pfx+"mlp.down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize)
-	if err != nil {
-		return err
-	}
-	l.downWeight = contigMatrix(downView)
-	return nil
-}
-
-// loadFusedQKV splits a contiguous [Q || K || V] weight tensor into zero-copy
-// row-range views on l.
-func loadFusedQKV(cfg config.Llama, store *safetensors.Store, name string, l *llamaLayer) error {
-	qDim := cfg.NumAttentionHeads * cfg.HeadDim
-	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
-	qkv, err := viewTensor(store, name, qDim+2*kvDim, cfg.HiddenSize)
-	if err != nil {
-		return err
-	}
-	qView, err := qkv.SliceRows(0, qDim)
-	if err != nil {
-		return err
-	}
-	kView, err := qkv.SliceRows(qDim, qDim+kvDim)
-	if err != nil {
-		return err
-	}
-	vView, err := qkv.SliceRows(qDim+kvDim, qDim+2*kvDim)
-	if err != nil {
-		return err
-	}
-	l.qWeight = contigMatrix(qView)
-	l.kWeight = contigMatrix(kView)
-	l.vWeight = contigMatrix(vView)
-	return nil
-}
-
-// loadFusedGateUp splits a contiguous [gate || up] weight tensor into zero-copy
-// row-range views on l.
-func loadFusedGateUp(cfg config.Llama, store *safetensors.Store, name string, l *llamaLayer) error {
-	gateUp, err := viewTensor(store, name, 2*cfg.IntermediateSize, cfg.HiddenSize)
-	if err != nil {
-		return err
-	}
-	gateView, err := gateUp.SliceRows(0, cfg.IntermediateSize)
-	if err != nil {
-		return err
-	}
-	upView, err := gateUp.SliceRows(cfg.IntermediateSize, 2*cfg.IntermediateSize)
-	if err != nil {
-		return err
-	}
-	l.gateWeight = contigMatrix(gateView)
-	l.upWeight = contigMatrix(upView)
-	return nil
-}
-
-// loadInternLM2Layer reads InternLM2's layout. Its fused attention.wqkv.weight is
-// not [all Q | all K | all V]: rows come in one block per key/value head, each
-// holding that group's groupSize query heads, then its key head, then its value
-// head ([Q_g0... K_g0 V_g0 | Q_g1... K_g1 V_g1 | ...]). Q, K and V are therefore
-// strided views over the fused tensor (see groupedMatrix). The other tensors only
-// differ from Llama's by name: wo, w1 (gate), w3 (up), w2 (down).
-func loadInternLM2Layer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
-	qDim := cfg.NumAttentionHeads * cfg.HeadDim
-	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
-	groupSize := cfg.NumAttentionHeads / cfg.NumKeyValueHeads
-	qBlock := groupSize * cfg.HeadDim
-	kvBlock := cfg.HeadDim
-	groupStride := (groupSize + 2) * cfg.HeadDim
-	var err error
-
-	if l.attnPreNorm, err = readTensor(store, pfx+"attention_norm.weight", cfg.HiddenSize); err != nil {
-		return err
-	}
-	wqkv, err := viewTensor(store, pfx+"attention.wqkv.weight", qDim+2*kvDim, cfg.HiddenSize)
-	if err != nil {
-		return err
-	}
-	l.qWeight = groupedMatrix(wqkv, qBlock, groupStride, 0)
-	l.kWeight = groupedMatrix(wqkv, kvBlock, groupStride, qBlock)
-	l.vWeight = groupedMatrix(wqkv, kvBlock, groupStride, qBlock+kvBlock)
-
-	wo, err := viewTensor(store, pfx+"attention.wo.weight", cfg.HiddenSize, qDim)
-	if err != nil {
-		return err
-	}
-	l.oWeight = contigMatrix(wo)
-
-	if l.mlpPreNorm, err = readTensor(store, pfx+"ffn_norm.weight", cfg.HiddenSize); err != nil {
-		return err
-	}
-	w1, err := viewTensor(store, pfx+"feed_forward.w1.weight", cfg.IntermediateSize, cfg.HiddenSize)
-	if err != nil {
-		return err
-	}
-	l.gateWeight = contigMatrix(w1)
-	w3, err := viewTensor(store, pfx+"feed_forward.w3.weight", cfg.IntermediateSize, cfg.HiddenSize)
-	if err != nil {
-		return err
-	}
-	l.upWeight = contigMatrix(w3)
-	w2, err := viewTensor(store, pfx+"feed_forward.w2.weight", cfg.HiddenSize, cfg.IntermediateSize)
-	if err != nil {
-		return err
-	}
-	l.downWeight = contigMatrix(w2)
 	return nil
 }
 

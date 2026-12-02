@@ -10,96 +10,82 @@
 // and all transcendental functions go through internal/fmath so outputs are
 // bit-identical on every architecture (see docs/plan.md).
 //
-// Supported families are llama, qwen2, qwen3, mistral (full and sliding window),
-// phi3, internlm2, internlm3, dense granite, smollm3, ministral3, olmo3, spark2_5,
-// and the text decoders of glm_ocr, qwen2_5_vl, and qwen3_vl. Family differences
-// map onto shared, named mechanisms on llamaLayer: fused or grouped QKV/MLP views
-// (phi3, internlm2, spark2_5, glm_ocr), per-layer sliding-window causal masks
-// (mistral, ministral3, olmo3, smollm3, qwen3, spark2_5, qwen2_5_vl), per-layer
-// RoPE on/off (smollm3 NoPE), partial RoPE on a prefix of head_dim (spark2_5,
+// Supported decoder families are llama, qwen2, qwen3, mistral (full and sliding
+// window), phi3, internlm2, internlm3, dense granite, smollm3, ministral3, olmo3,
+// spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and qwen3_vl, plus cohere,
+// cohere2, and gpt2. Family differences map onto shared, named mechanisms on
+// llamaLayer: fused, grouped, or zero-copy transposed Conv1D views (phi3,
+// internlm2, spark2_5, glm_ocr, gpt2), learned absolute position embeddings
+// (gpt2), per-layer sliding-window causal masks (mistral, ministral3, olmo3,
+// smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2), per-layer RoPE on/off (smollm3
+// and cohere2 global NoPE, gpt2), partial RoPE on a prefix of head_dim (spark2_5,
 // glm_ocr), YaRN inverse frequencies and attention scaling (ministral3, olmo3),
-// three-stream M-RoPE in chunked (qwen2_5_vl), interleaved (qwen3_vl), and
-// pairwise (glm_ocr) layouts, per-head (qwen3, qwen3_vl) and whole-vector (olmo3)
-// QK-RMSNorm, post-only (olmo3) and 4-norm sandwich (glm_ocr) norm placement,
-// head-wise sigmoid attention output gating and exact-erf GeGLU (spark2_5),
-// position-dependent query scaling (ministral3), and scalar multipliers (granite).
+// GPT-J pairwise RoPE (cohere, cohere2) and three-stream M-RoPE in chunked
+// (qwen2_5_vl), interleaved (qwen3_vl), and pairwise (glm_ocr) layouts, per-head
+// (qwen3, qwen3_vl) and whole-vector (olmo3) QK-RMSNorm, RMSNorm vs LayerNorm
+// with bias (gpt2) or bias-free LayerNorm (cohere, cohere2), post-only (olmo3),
+// 4-norm sandwich (glm_ocr), and parallel attn+MLP (cohere, cohere2) norm
+// placement, head-wise sigmoid attention output gating and exact-erf GeGLU
+// (spark2_5), non-gated tanh-GELU MLP (gpt2), position-dependent query scaling
+// (ministral3), Granite scalar multipliers, and Cohere logit_scale.
 package forward
 
 import (
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/townsendmerino/refforward/config"
 	"github.com/townsendmerino/refforward/safetensors"
 )
 
-// ProgressKind identifies the granularity of a Progress event.
-type ProgressKind int
-
-const (
-	// ProgressLayer is emitted after each transformer layer completes.
-	ProgressLayer ProgressKind = iota
-	// ProgressStep is emitted after each full-sequence forward pass completes.
-	ProgressStep
-)
-
-// Progress describes forward-pass progress reported to an optional callback.
-type Progress struct {
-	Kind        ProgressKind
-	Step        int           // 1-based forward pass index
-	TotalSteps  int           // total forward passes in this call
-	Layer       int           // 1-based layer index
-	TotalLayers int           // total layers in the model
-	SeqLen      int           // sequence length of the current forward pass
-	Elapsed     time.Duration // elapsed time since the call began
-}
-
-// ProgressFunc is an optional callback invoked as forward passes progress.
-type ProgressFunc func(Progress)
-
 // llamaLayer holds one decoder layer's weights and per-layer attention/RoPE
-// settings in the common Llama shape. Optional norms and biases are nil when
-// unused. Matrices are views into the checkpoint, never copies.
+// settings in the common causal decoder shape. Optional norms and biases are
+// nil when unused. Matrices are views into the checkpoint, never copies.
 type llamaLayer struct {
-	attnPreNorm    []float64 // pre-attention RMSNorm (NormPre, NormSandwich)
-	attnPostNorm   []float64 // post-attention RMSNorm before residual add (NormPostOnly, NormSandwich)
-	qWeight        weightMatrix
-	qBias          []float64
-	kWeight        weightMatrix
-	kBias          []float64
-	vWeight        weightMatrix
-	vBias          []float64
-	oWeight        weightMatrix
-	oBias          []float64
-	attnGateWeight weightMatrix // head-wise sigmoid attention output gate (Spark 2.5 g_proj)
-	hasAttnGate    bool
-	qNorm          []float64 // optional QK-RMSNorm on Q ([head_dim] or [qDim])
-	kNorm          []float64 // optional QK-RMSNorm on K ([head_dim] or [kvDim])
-	mlpPreNorm     []float64 // pre-MLP RMSNorm (NormPre, NormSandwich)
-	mlpPostNorm    []float64 // post-MLP RMSNorm before residual add (NormPostOnly, NormSandwich)
-	gateWeight     weightMatrix
-	upWeight       weightMatrix
-	downWeight     weightMatrix
+	attnPreNorm     []float64 // pre-attention norm weight (NormPre, NormSandwich, NormParallel)
+	attnPreNormBias []float64 // optional pre-attention LayerNorm bias (GPT-2 ln_1)
+	attnPostNorm    []float64 // post-attention RMSNorm before residual add (NormPostOnly, NormSandwich)
+	qWeight         weightMatrix
+	qBias           []float64
+	kWeight         weightMatrix
+	kBias           []float64
+	vWeight         weightMatrix
+	vBias           []float64
+	oWeight         weightMatrix
+	oBias           []float64
+	attnGateWeight  weightMatrix // head-wise sigmoid attention output gate (Spark 2.5 g_proj)
+	hasAttnGate     bool
+	qNorm           []float64 // optional QK-RMSNorm on Q ([head_dim] or [qDim])
+	kNorm           []float64 // optional QK-RMSNorm on K ([head_dim] or [kvDim])
+	mlpPreNorm      []float64 // pre-MLP norm weight (NormPre, NormSandwich)
+	mlpPreNormBias  []float64 // optional pre-MLP LayerNorm bias (GPT-2 ln_2)
+	mlpPostNorm     []float64 // post-MLP RMSNorm before residual add (NormPostOnly, NormSandwich)
+	gateWeight      weightMatrix
+	upWeight        weightMatrix // up_proj for gated MLP, or c_fc for non-gated MLP (GPT-2)
+	upBias          []float64    // optional bias for up/c_fc (GPT-2)
+	downWeight      weightMatrix
+	downBias        []float64 // optional bias for down/c_proj (GPT-2)
 
 	slidingWindow  int                // 0 means full causal attention (0..pos)
-	useRoPE        bool               // false skips RoPE on this layer (SmolLM3 NoPE)
+	useRoPE        bool               // false skips RoPE on this layer (SmolLM3/Cohere2 NoPE, GPT-2)
 	invFreq        []float64          // per-layer RoPE inverse frequencies (len = rotaryDim/2)
 	ropeAttnFactor float64            // cos/sin multiplier (1.0 except YaRN)
-	mropeLayout    config.MRoPELayout // 1D NeoX or chunked/interleaved/pairwise M-RoPE
+	mropeLayout    config.MRoPELayout // 1D NeoX, 1D/3-stream pairwise (GPT-J/GLM-OCR), or chunked/interleaved M-RoPE
 	mropeStreams   []int              // per-pair position stream (0=T, 1=H, 2=W); nil for 1D RoPE
 }
 
 // Model holds a loaded decoder checkpoint with weight matrices backed by raw
 // safetensors views and small 1D vectors (norms, biases) decoded to float64.
 type Model struct {
-	cfg         config.Llama
-	store       *safetensors.Store
-	embedTokens safetensors.View
-	layers      []llamaLayer
-	finalNorm   []float64
-	lmHead      weightMatrix
-	closed      bool // weight views point into unmapped memory once set
+	cfg           config.Llama
+	store         *safetensors.Store
+	embedTokens   safetensors.View
+	posEmbed      safetensors.View // learned absolute position embeddings (GPT-2 wpe)
+	layers        []llamaLayer
+	finalNorm     []float64
+	finalNormBias []float64 // optional final LayerNorm bias (GPT-2 ln_f)
+	lmHead        weightMatrix
+	closed        bool // weight views point into unmapped memory once set
 }
 
 // Config returns the resolved model configuration.
@@ -193,6 +179,11 @@ func (m *Model) forwardEmbeds(x [][]float64, positions [][3]int, step, totalStep
 	if len(positions) != seqLen {
 		return nil, fmt.Errorf("positions length (%d) != sequence length (%d)", len(positions), seqLen)
 	}
+	if m.cfg.LearnedPosEmbed {
+		if err := m.addLearnedPosEmbed(x, positions); err != nil {
+			return nil, err
+		}
+	}
 	// Dynamic NTK scaling only changes the RoPE base once the sequence outgrows the
 	// trained context, so inside that window it is plain RoPE. Past it, refuse rather
 	// than silently produce unscaled positions.
@@ -213,22 +204,59 @@ func (m *Model) forwardEmbeds(x [][]float64, positions [][3]int, step, totalStep
 
 	for l := range m.layers {
 		layer := &m.layers[l]
-		attnOut := m.attention(layer, m.normIf(x, layer.attnPreNorm), positions)
-		addScaled(x, m.normIf(attnOut, layer.attnPostNorm), m.cfg.ResidualMultiplier)
-		mlpOut := m.mlp(layer, m.normIf(x, layer.mlpPreNorm))
-		addScaled(x, m.normIf(mlpOut, layer.mlpPostNorm), m.cfg.ResidualMultiplier)
+		if m.cfg.NormPlacement == config.NormParallel {
+			// Parallel attention + MLP sharing one input_layernorm (Cohere, Cohere2):
+			// hidden = residual + attn(norm(residual)) + mlp(norm(residual)).
+			h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
+			attnOut := m.attention(layer, h, positions)
+			mlpOut := m.mlp(layer, h)
+			addScaled(x, attnOut, m.cfg.ResidualMultiplier)
+			addScaled(x, mlpOut, m.cfg.ResidualMultiplier)
+		} else {
+			attnOut := m.attention(layer, m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias), positions)
+			addScaled(x, m.normIf(attnOut, layer.attnPostNorm, nil), m.cfg.ResidualMultiplier)
+			mlpOut := m.mlp(layer, m.normIf(x, layer.mlpPreNorm, layer.mlpPreNormBias))
+			addScaled(x, m.normIf(mlpOut, layer.mlpPostNorm, nil), m.cfg.ResidualMultiplier)
+		}
 		emit(ProgressLayer, l+1)
 	}
 
 	// Only the last position's logits are needed, so the final norm and the LM head
 	// (the largest matrix in a small model) run on one vector.
-	finalHidden := rmsNorm(x[seqLen-1], m.finalNorm, m.cfg.RMSNormEps)
+	finalHidden := m.applyNorm(x[seqLen-1], m.finalNorm, m.finalNormBias)
 	logits := linear(finalHidden, m.lmHead, nil, m.cfg.VocabSize, m.cfg.HiddenSize)
-	for i := range logits {
-		logits[i] /= m.cfg.LogitsScaling
+	if m.cfg.LogitScale != 1.0 {
+		for i := range logits {
+			logits[i] *= m.cfg.LogitScale
+		}
+	}
+	if m.cfg.LogitsScaling != 1.0 {
+		for i := range logits {
+			logits[i] /= m.cfg.LogitsScaling
+		}
 	}
 	emit(ProgressStep, len(m.layers))
 	return logits, nil
+}
+
+// addLearnedPosEmbed adds GPT-2's learned absolute position embedding row wpe[pos]
+// to x[i] in place, using stream 0 of positions[i].
+func (m *Model) addLearnedPosEmbed(x [][]float64, positions [][3]int) error {
+	hSize := m.cfg.HiddenSize
+	posRow := make([]float64, hSize)
+	for i, p := range positions {
+		pid := p[0]
+		if pid < 0 || pid >= m.cfg.MaxPositionEmbeddings {
+			return fmt.Errorf("position id %d at index %d out of range [0, %d)", pid, i, m.cfg.MaxPositionEmbeddings)
+		}
+		if err := m.posEmbed.DecodeFloat64(posRow, pid*hSize); err != nil {
+			return fmt.Errorf("decode position embedding %d: %w", pid, err)
+		}
+		for d := range hSize {
+			x[i][d] += posRow[d]
+		}
+	}
+	return nil
 }
 
 // embed looks up each token's embedding row, decoding only the rows used, and
@@ -252,15 +280,25 @@ func (m *Model) embed(inputIDs []int) ([][]float64, error) {
 	return x, nil
 }
 
-// normIf applies RMSNorm with weight w to every position when w is non-nil, or
-// returns x unchanged when this norm slot is absent for the model's NormPlacement.
-func (m *Model) normIf(x [][]float64, w []float64) [][]float64 {
+// applyNorm applies the model's configured normalization (RMSNorm, LayerNorm
+// with bias, or bias-free LayerNorm) to a single vector.
+func (m *Model) applyNorm(v, w, b []float64) []float64 {
+	if m.cfg.NormKind == config.NormRMS {
+		return rmsNorm(v, w, m.cfg.RMSNormEps)
+	}
+	return layerNorm(v, w, b, m.cfg.LayerNormEps)
+}
+
+// normIf applies the model's norm with weight w (and optional bias b) to every
+// position when w is non-nil, or returns x unchanged when this norm slot is
+// absent for the model's NormPlacement.
+func (m *Model) normIf(x [][]float64, w, b []float64) [][]float64 {
 	if w == nil {
 		return x
 	}
 	out := make([][]float64, len(x))
 	for pos := range x {
-		out[pos] = rmsNorm(x[pos], w, m.cfg.RMSNormEps)
+		out[pos] = m.applyNorm(x[pos], w, b)
 	}
 	return out
 }
@@ -334,29 +372,29 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int) 
 	return linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, qDim)
 }
 
-// mlp is the gated feed-forward block: down(act(gate(h)) * up(h)), with SiLU
-// (SwiGLU) for most families and exact-erf GELU (GeGLU) for Spark 2.5.
+// mlp is the feed-forward block: either a non-gated dense MLP
+// down(act(up(h))) with optional biases (GPT-2) or a gated GLU MLP
+// down(act(gate(h)) * up(h)) (SwiGLU for most families, exact-erf GeGLU for Spark 2.5).
 func (m *Model) mlp(layer *llamaLayer, h [][]float64) [][]float64 {
 	inter := m.cfg.IntermediateSize
+	if m.cfg.NonGatedMLP {
+		mids := linearBatch(h, layer.upWeight, layer.upBias, inter, m.cfg.HiddenSize)
+		for pos := range mids {
+			for i := range inter {
+				mids[pos][i] = applyAct(mids[pos][i], m.cfg.HiddenAct)
+			}
+		}
+		return linearBatch(mids, layer.downWeight, layer.downBias, m.cfg.HiddenSize, inter)
+	}
 	gates := linearBatch(h, layer.gateWeight, nil, inter, m.cfg.HiddenSize)
 	ups := linearBatch(h, layer.upWeight, nil, inter, m.cfg.HiddenSize)
 	mids := make([][]float64, len(h))
-	if m.cfg.HiddenAct == config.ActGELU {
-		for pos := range h {
-			mid := make([]float64, inter)
-			for i := range inter {
-				mid[i] = gelu(gates[pos][i]) * ups[pos][i]
-			}
-			mids[pos] = mid
+	for pos := range h {
+		mid := make([]float64, inter)
+		for i := range inter {
+			mid[i] = applyAct(gates[pos][i], m.cfg.HiddenAct) * ups[pos][i]
 		}
-	} else {
-		for pos := range h {
-			mid := make([]float64, inter)
-			for i := range inter {
-				mid[i] = silu(gates[pos][i]) * ups[pos][i]
-			}
-			mids[pos] = mid
-		}
+		mids[pos] = mid
 	}
 	return linearBatch(mids, layer.downWeight, nil, m.cfg.HiddenSize, inter)
 }
@@ -368,45 +406,4 @@ func addScaled(x, delta [][]float64, s float64) {
 			x[pos][i] += float64(delta[pos][i] * s)
 		}
 	}
-}
-
-// GreedyContinue computes promptIDs' last-position logits and then generates
-// nNew greedy tokens by re-running the full-sequence forward at each step.
-func (m *Model) GreedyContinue(promptIDs []int, nNew int) ([]float64, []int, error) {
-	return m.GreedyContinueWithProgress(promptIDs, nNew, nil)
-}
-
-// GreedyContinueWithProgress is like GreedyContinue, invoking onProgress
-// (if non-nil) after each layer and each forward pass.
-func (m *Model) GreedyContinueWithProgress(promptIDs []int, nNew int, onProgress ProgressFunc) ([]float64, []int, error) {
-	if nNew < 0 {
-		return nil, nil, fmt.Errorf("nNew must be non-negative, got %d", nNew)
-	}
-	start := time.Now()
-	totalSteps := max(1, nNew)
-
-	lastLogits, err := m.lastLogits(promptIDs, 1, totalSteps, start, onProgress)
-	if err != nil {
-		return nil, nil, err
-	}
-	cont := make([]int, 0, nNew)
-	if nNew == 0 {
-		return lastLogits, cont, nil
-	}
-
-	cur := slices.Clone(promptIDs)
-	next := Argmax(lastLogits)
-	cont = append(cont, next)
-	cur = append(cur, next)
-
-	for step := 2; step <= nNew; step++ {
-		logits, err := m.lastLogits(cur, step, totalSteps, start, onProgress)
-		if err != nil {
-			return nil, nil, err
-		}
-		next = Argmax(logits)
-		cont = append(cont, next)
-		cur = append(cur, next)
-	}
-	return lastLogits, cont, nil
 }

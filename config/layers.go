@@ -22,13 +22,31 @@ func resolveLayers(raw *rawLlamaConfig, headDim int) ([]LayerConfig, RoPE, float
 	if err != nil {
 		return nil, RoPE{}, 0, 0, err
 	}
+	if raw.ModelType == "cohere2" {
+		// Cohere2Attention applies RoPE only when self.sliding_window is not None
+		// (i.e. on sliding_attention layers); global full_attention layers are NoPE.
+		for i, lt := range layerTypes {
+			useRoPE[i] = lt == "sliding_attention"
+		}
+	}
+
+	layers := make([]LayerConfig, raw.NumHiddenLayers)
+	if raw.ModelType == "gpt2" {
+		// GPT-2 uses learned absolute position embeddings (wpe), not RoPE.
+		for i := range layers {
+			layers[i] = LayerConfig{
+				SlidingWindow: windows[i],
+				UseRoPE:       false,
+			}
+		}
+		return layers, RoPE{}, 0, 0, nil
+	}
 
 	flatParams, byLayerParams, topTruncate, err := parseRopeParameters(raw.ModelType, raw.RopeParameters)
 	if err != nil {
 		return nil, RoPE{}, 0, 0, err
 	}
 
-	layers := make([]LayerConfig, raw.NumHiddenLayers)
 	if raw.ModelType == "olmo3" || raw.ModelType == "spark2_5" {
 		// Olmo 3 and Spark 2.5 assign RoPE per layer type (full_attention vs
 		// sliding_attention). On Olmo 3, legacy top-level rope_scaling applies
@@ -55,6 +73,12 @@ func resolveLayers(raw *rawLlamaConfig, headDim int) ([]LayerConfig, RoPE, float
 	rope, queryBeta, queryOrigPos, err := resolveUniformRoPE(raw, flatParams, headDim)
 	if err != nil {
 		return nil, RoPE{}, 0, 0, err
+	}
+	if raw.ModelType == "cohere" || raw.ModelType == "cohere2" {
+		// Cohere and Cohere2 use GPT-J interleaved RoPE, pairing adjacent
+		// elements (2i, 2i+1). Reuse MRoPEPairwise with zero MRoPESection so
+		// applyRoPE rotates adjacent pairs using scalar position stream 0.
+		rope.MRoPELayout = MRoPEPairwise
 	}
 	for i := range layers {
 		layers[i] = LayerConfig{
@@ -120,7 +144,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 	n := raw.NumHiddenLayers
 	if len(raw.LayerTypes) > 0 {
 		switch raw.ModelType {
-		case "olmo3", "smollm3", "qwen3", "spark2_5", "qwen2_5_vl":
+		case "olmo3", "smollm3", "qwen3", "spark2_5", "qwen2_5_vl", "cohere2":
 		default:
 			return nil, nil, fmt.Errorf("layer_types is not implemented for %q", raw.ModelType)
 		}
@@ -247,6 +271,38 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 				if sw <= 0 {
 					return nil, nil, fmt.Errorf("spark2_5 layer %d is sliding_attention but sliding_window is not set", i)
 				}
+				windows[i] = sw
+			}
+		}
+
+	case "cohere2":
+		if len(raw.LayerTypes) > 0 {
+			copy(layerTypes, raw.LayerTypes)
+		} else {
+			// Cohere2Config defaults sliding_window_pattern to 4:
+			// (i+1)%pattern != 0 -> sliding_attention, else full_attention.
+			pattern := 4
+			if raw.SlidingWindowPattern != nil {
+				pattern = *raw.SlidingWindowPattern
+			}
+			if pattern <= 0 {
+				return nil, nil, fmt.Errorf("sliding_window_pattern must be positive, got %d", pattern)
+			}
+			for i := range n {
+				if (i+1)%pattern != 0 {
+					layerTypes[i] = "sliding_attention"
+				} else {
+					layerTypes[i] = "full_attention"
+				}
+			}
+		}
+		// Cohere2Config defaults sliding_window to 4096.
+		sw := 4096
+		if raw.SlidingWindow != nil {
+			sw = *raw.SlidingWindow
+		}
+		for i, lt := range layerTypes {
+			if lt == "sliding_attention" {
 				windows[i] = sw
 			}
 		}

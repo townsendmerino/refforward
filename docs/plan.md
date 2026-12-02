@@ -36,7 +36,8 @@ per architecture.
   variants (`mistral` sliding window, `smollm3`, `ministral3`, `olmo3`, `qwen3`,
   `spark2_5`, and the text decoders of `glm_ocr`, `qwen2_5_vl`, `qwen3_vl` — done and
   anchored), plain MoE, bidirectional encoders and Model2Vec (C4a BERT / RoBERTa / XLM-R with mean, CLS, cross-encoder and SPLADE heads, plus BERT/XLM-R coverage anchors `bge-large`, `mxbai`, `arctic-m`, `paraphrase-ml`, `bge-m3`, and C4b Nomic-BERT, GTE, Nomic-MoE, and Model2Vec — done and anchored against aikit's goldens),
-  Gemma 1–4, classic LayerNorm/parallel blocks (GPT-2, Cohere), MLA (DeepSeek / Kimi),
+  Gemma 1–4, C5 classic LayerNorm / parallel-block decoders (`gpt2`, `cohere`,
+  `cohere2` — done and anchored), MLA (DeepSeek / Kimi),
   hybrid recurrent/SSM (LFM2, Mamba-2, DeltaNet, KDA), and vision / audio towers. Each
   family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to

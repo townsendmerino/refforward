@@ -57,16 +57,22 @@ func layerNorm(x, w, b []float64, eps float64) []float64 {
 // weightMatrix presents rows of a stored tensor as a logical [outDim, inDim]
 // matrix without copying them.
 //
-// A contiguous matrix (blockRows == 0) maps logical row r to stored row r. A grouped
-// matrix picks rows out of a fused tensor laid out in repeating groups of
-// strideRows rows: it takes blockRows consecutive rows starting groupOffset rows into
-// each group. Logical row r is block r/blockRows, row r%blockRows within it, so its
-// stored row is (r/blockRows)*strideRows + groupOffset + r%blockRows.
+// Three layouts are supported:
+//   - Contiguous (blockRows == 0 && !transposed): logical row r is stored row r.
+//   - Grouped (blockRows > 0): picks blockRows consecutive rows starting
+//     groupOffset rows into each strideRows-row group. Logical row r maps to
+//     stored row (r/blockRows)*strideRows + groupOffset + r%blockRows.
+//   - Transposed (transposed): the underlying tensor is stored row-major as
+//     [inDim, storedCols] (e.g. GPT-2 Conv1D); logical row r is stored column
+//     colOffset + r, read without transposing in memory.
 type weightMatrix struct {
 	view        safetensors.View
 	blockRows   int
 	strideRows  int
 	groupOffset int
+	transposed  bool
+	storedCols  int
+	colOffset   int
 }
 
 // contigMatrix uses v's rows in order.
@@ -84,8 +90,29 @@ func groupedMatrix(v safetensors.View, blockRows, strideRows, groupOffset int) w
 	}
 }
 
+// transposedMatrix presents columns [colOffset, colOffset+outDim) of a stored
+// [inDim, storedCols] tensor as a logical [outDim, inDim] weight matrix without
+// copying or transposing in memory.
+func transposedMatrix(v safetensors.View, storedCols, colOffset int) weightMatrix {
+	return weightMatrix{
+		view:       v,
+		transposed: true,
+		storedCols: storedCols,
+		colOffset:  colOffset,
+	}
+}
+
 // decodeRow converts logical row r (inDim elements) to float64 in dst.
 func (m weightMatrix) decodeRow(dst []float64, r, inDim int) error {
+	if m.transposed {
+		col := m.colOffset + r
+		for c := range inDim {
+			if err := m.view.DecodeFloat64(dst[c:c+1], c*m.storedCols+col); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	srcRow := r
 	if m.blockRows > 0 {
 		srcRow = (r/m.blockRows)*m.strideRows + m.groupOffset + (r % m.blockRows)
@@ -121,6 +148,35 @@ func linearBatchParallel(xs [][]float64, w weightMatrix, bias []float64, outDim,
 	}
 
 	runRows := func(start, end int) {
+		if w.transposed {
+			// W is stored row-major as [inDim, storedCols]. Decode the contiguous
+			// slice [colOffset+start, colOffset+end) of each stored row c once and
+			// accumulate in ascending c order so outputs are bit-identical across
+			// worker counts and match per-row dot products.
+			width := end - start
+			rowBuf := make([]float64, width)
+			for c := range inDim {
+				if err := w.view.DecodeFloat64(rowBuf, c*w.storedCols+w.colOffset+start); err != nil {
+					panic(err)
+				}
+				for pos, x := range xs {
+					xc := x[c]
+					y := ys[pos]
+					for j := range width {
+						y[start+j] += float64(rowBuf[j] * xc)
+					}
+				}
+			}
+			if bias != nil {
+				for pos := range xs {
+					y := ys[pos]
+					for r := start; r < end; r++ {
+						y[r] += bias[r]
+					}
+				}
+			}
+			return
+		}
 		rowBuf := make([]float64, inDim)
 		for r := start; r < end; r++ {
 			// The loaders checked every matrix's shape against the config, so a
@@ -279,6 +335,27 @@ func sigmoid(x float64) float64 {
 // ACT2FN["gelu"] (Spark 2.5 GeGLU MLP).
 func gelu(x float64) float64 {
 	return 0.5 * x * (1.0 + fmath.Erf(x/math.Sqrt2))
+}
+
+// geluNew is the OpenAI/Hendrycks tanh GELU approximation used by GPT-2:
+// 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3))), matching HF's
+// NewGELUActivation (ACT2FN["gelu_new"]).
+func geluNew(x float64) float64 {
+	x3 := x * x * x
+	inner := math.Sqrt(2.0/math.Pi) * (x + float64(0.044715*x3))
+	return 0.5 * x * (1.0 + fmath.Tanh(inner))
+}
+
+// applyAct evaluates the configured MLP activation function at x.
+func applyAct(x float64, act config.Activation) float64 {
+	switch act {
+	case config.ActGELU:
+		return gelu(x)
+	case config.ActGELUNew:
+		return geluNew(x)
+	default:
+		return silu(x)
+	}
 }
 
 // Argmax returns the lowest index with the maximum value in xs.

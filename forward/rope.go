@@ -109,7 +109,9 @@ func yarnInvFreq(rotaryDim int, r config.RoPE) ([]float64, float64) {
 //     slice(1, 3*s1, 3) with stream 1 (H) and slice(2, 3*s2, 3) with stream 2 (W),
 //     leaving every other index (k%3==0 and any tail past 3*s1 / 3*s2) on stream 0 (T).
 func mropeStreamMap(layout config.MRoPELayout, section [3]int, half int) []int {
-	if layout == config.MRoPENone {
+	// 1D RoPE (MRoPENone, or MRoPEPairwise with zero section for GPT-J interleaved
+	// RoPE on Cohere/Cohere2) uses scalar position stream 0 on every pair.
+	if layout == config.MRoPENone || section == [3]int{} {
 		return nil
 	}
 	streams := make([]int, half)

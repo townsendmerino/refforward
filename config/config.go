@@ -27,16 +27,35 @@ const (
 	// (4 RMSNorms per layer: input_layernorm, post_self_attn_layernorm,
 	// post_attention_layernorm, post_mlp_layernorm — GLM-OCR).
 	NormSandwich
+	// NormParallel applies one shared input_layernorm and feeds its output to
+	// attention and MLP in parallel, summing both into the residual (Cohere, Cohere2).
+	NormParallel
 )
 
-// Activation identifies the gate activation used in the gated MLP.
+// NormKind identifies the normalization formula used by decoder layers and the
+// final norm.
+type NormKind int
+
+const (
+	// NormRMS is RMSNorm without mean subtraction or bias (Llama and most decoders).
+	NormRMS NormKind = iota
+	// NormLayer is standard LayerNorm with mean subtraction and bias (GPT-2).
+	NormLayer
+	// NormLayerNoBias is bias-free LayerNorm with mean subtraction and weight only (Cohere, Cohere2).
+	NormLayerNoBias
+)
+
+// Activation identifies the activation used in the MLP.
 type Activation int
 
 const (
 	// ActSiLU is SwiGLU: silu(gate) * up.
 	ActSiLU Activation = iota
-	// ActGELU is exact-erf GeGLU: 0.5*x*(1 + erf(x/sqrt(2))) * up (Spark 2.5).
+	// ActGELU is exact-erf GELU: 0.5*x*(1 + erf(x/sqrt(2))) (Spark 2.5 GeGLU, optional GPT-2).
 	ActGELU
+	// ActGELUNew is the OpenAI/Hendrycks tanh GELU approximation:
+	// 0.5*x*(1 + tanh(sqrt(2/pi)*(x + 0.044715*x^3))) (GPT-2 gelu_new).
+	ActGELUNew
 )
 
 // MRoPELayout describes how a multimodal decoder maps rotary frequency indices
@@ -104,10 +123,10 @@ type LayerConfig struct {
 	RoPE RoPE
 }
 
-// Llama holds the resolved hyperparameters for a Llama-family dense GQA causal
-// decoder (llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, dense
-// granite, smollm3, ministral3, olmo3, spark2_5, and the text decoders of
-// glm_ocr, qwen2_5_vl, and qwen3_vl).
+// Llama holds the resolved hyperparameters for a causal decoder (llama, qwen2,
+// qwen3, mistral, phi3, internlm2, internlm3, dense granite, smollm3,
+// ministral3, olmo3, spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and
+// qwen3_vl, plus cohere, cohere2, and gpt2).
 type Llama struct {
 	ModelType             string
 	VocabSize             int
@@ -118,22 +137,25 @@ type Llama struct {
 	HeadDim               int
 	IntermediateSize      int
 	MaxPositionEmbeddings int
+	NormKind              NormKind
 	RMSNormEps            float64
+	LayerNormEps          float64
 	RopeTheta             float64
 	RopeType              string
 	TieWordEmbeddings     bool
 	AttentionBias         bool
 	HiddenAct             Activation
 	AttnOutputGate        bool // head-wise sigmoid attention output gate (Spark 2.5 g_proj)
+	LearnedPosEmbed       bool // learned absolute position embeddings added to token embeddings (GPT-2 wpe)
+	NonGatedMLP           bool // 2-matrix dense MLP down(act(up(x))) instead of gated GLU (GPT-2)
 
-	// The forward applies all four scalars unconditionally. Every family but granite
-	// gets the identity values (1.0, and the standard 1/sqrt(HeadDim) attention
-	// scale), and multiplying or dividing by exactly 1.0 does not change a float64,
-	// so the other families need no special case.
+	// The forward applies these scalars uniformly. Non-granite families get 1.0
+	// (and 1/sqrt(HeadDim) attention scale); non-cohere families get LogitScale 1.0.
 	EmbeddingMultiplier float64 // scales token embeddings before the first layer
 	AttentionScale      float64 // multiplies q·k before the softmax
 	ResidualMultiplier  float64 // scales each attention and MLP output before its residual add
-	LogitsScaling       float64 // divides the final logits
+	LogitsScaling       float64 // divides the final logits (Granite)
+	LogitScale          float64 // multiplies the final logits (Cohere, Cohere2)
 
 	NormPlacement    NormPlacement
 	QKNorm           QKNormKind
@@ -176,6 +198,25 @@ type rawLlamaConfig struct {
 	AttentionMultiplier    *float64        `json:"attention_multiplier"`
 	ResidualMultiplier     *float64        `json:"residual_multiplier"`
 	LogitsScaling          *float64        `json:"logits_scaling"`
+
+	// Cohere / Cohere2 fields.
+	LayerNormEps         *float64 `json:"layer_norm_eps"`
+	LogitScale           *float64 `json:"logit_scale"`
+	UseQKNorm            *bool    `json:"use_qk_norm"`
+	SlidingWindowPattern *int     `json:"sliding_window_pattern"`
+
+	// GPT-2 fields.
+	NEmbd                      *int     `json:"n_embd"`
+	NLayer                     *int     `json:"n_layer"`
+	NHead                      *int     `json:"n_head"`
+	NPositions                 *int     `json:"n_positions"`
+	NInner                     *int     `json:"n_inner"`
+	LayerNormEpsilon           *float64 `json:"layer_norm_epsilon"`
+	ActivationFunction         string   `json:"activation_function"`
+	ScaleAttnWeights           *bool    `json:"scale_attn_weights"`
+	ScaleAttnByInverseLayerIdx *bool    `json:"scale_attn_by_inverse_layer_idx"`
+	ReorderAndUpcastAttn       *bool    `json:"reorder_and_upcast_attn"`
+	AddCrossAttention          *bool    `json:"add_cross_attention"`
 }
 
 // rawRopeCfg is a single rope_scaling / rope_parameters object.
@@ -222,11 +263,16 @@ func Parse(data []byte) (Llama, error) {
 	switch raw.ModelType {
 	case "llama", "qwen2", "qwen3", "mistral", "phi3", "internlm2", "internlm3",
 		"granite", "smollm3", "ministral3", "olmo3",
-		"spark2_5", "glm_ocr", "qwen2_5_vl", "qwen3_vl":
+		"spark2_5", "glm_ocr", "qwen2_5_vl", "qwen3_vl",
+		"cohere", "cohere2", "gpt2":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2)", raw.ModelType)
 	}
 
+	logitScale, err := resolveC5Fields(&raw)
+	if err != nil {
+		return Llama{}, err
+	}
 	hiddenAct, err := resolveHiddenAct(&raw)
 	if err != nil {
 		return Llama{}, err
@@ -273,35 +319,37 @@ func Parse(data []byte) (Llama, error) {
 		}
 		headDim = raw.HiddenSize / raw.NumAttentionHeads
 	}
-	if headDim <= 0 || headDim%2 != 0 {
+	if headDim <= 0 || (raw.ModelType != "gpt2" && headDim%2 != 0) {
 		return Llama{}, fmt.Errorf("head_dim must be a positive even integer, got %d", headDim)
 	}
 
-	eps := defaultRMSNormEps(raw.ModelType)
-	if raw.RMSNormEps != nil {
-		eps = *raw.RMSNormEps
+	normKind, normEps, err := resolveNormKindAndEps(&raw)
+	if err != nil {
+		return Llama{}, err
 	}
-	if math.IsNaN(eps) || math.IsInf(eps, 0) || eps <= 0 {
-		return Llama{}, fmt.Errorf("rms_norm_eps must be positive, got %g", eps)
+	var rmsEps, lnEps float64
+	if normKind == NormRMS {
+		rmsEps = normEps
+	} else {
+		lnEps = normEps
 	}
 
-	// Hugging Face defaults: qwen2 and qwen2_5_vl carry QKV bias (qwen2_5_vl
-	// hardcodes bias=True on Q/K/V and False on O); the other families default to
-	// false. Fused-QKV and bias-free HF families reject attention_bias=true.
-	attnBias := raw.ModelType == "qwen2" || raw.ModelType == "qwen2_5_vl"
+	// Hugging Face defaults: qwen2, qwen2_5_vl, and gpt2 carry attention biases;
+	// the other families default to false.
+	attnBias := raw.ModelType == "qwen2" || raw.ModelType == "qwen2_5_vl" || raw.ModelType == "gpt2"
 	if raw.AttentionBias != nil {
 		attnBias = *raw.AttentionBias
 	}
 	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr") {
 		return Llama{}, fmt.Errorf("attention_bias=true is not implemented for %s", raw.ModelType)
 	}
-	if !attnBias && raw.ModelType == "qwen2_5_vl" {
-		return Llama{}, fmt.Errorf("attention_bias=false is not implemented for qwen2_5_vl")
+	if !attnBias && (raw.ModelType == "qwen2_5_vl" || raw.ModelType == "gpt2") {
+		return Llama{}, fmt.Errorf("attention_bias=false is not implemented for %s", raw.ModelType)
 	}
 
-	// SmolLM3Config defaults tie_word_embeddings to true; every other supported
-	// family's HF config class defaults it to false.
-	tieEmbed := raw.ModelType == "smollm3"
+	// SmolLM3Config, CohereConfig, Cohere2Config, and GPT2Config default
+	// tie_word_embeddings to true; every other supported family defaults to false.
+	tieEmbed := raw.ModelType == "smollm3" || raw.ModelType == "cohere" || raw.ModelType == "cohere2" || raw.ModelType == "gpt2"
 	if raw.TieWordEmbeddings != nil {
 		tieEmbed = *raw.TieWordEmbeddings
 	}
@@ -325,6 +373,8 @@ func Parse(data []byte) (Llama, error) {
 		normPlacement = NormPostOnly
 	case "glm_ocr":
 		normPlacement = NormSandwich
+	case "cohere", "cohere2":
+		normPlacement = NormParallel
 	}
 	qkNorm := QKNormNone
 	switch raw.ModelType {
@@ -344,17 +394,22 @@ func Parse(data []byte) (Llama, error) {
 		HeadDim:               headDim,
 		IntermediateSize:      raw.IntermediateSize,
 		MaxPositionEmbeddings: raw.MaxPositionEmbeddings,
-		RMSNormEps:            eps,
+		NormKind:              normKind,
+		RMSNormEps:            rmsEps,
+		LayerNormEps:          lnEps,
 		RopeTheta:             summaryRoPE.Theta,
 		RopeType:              summaryRoPE.Type,
 		TieWordEmbeddings:     tieEmbed,
 		AttentionBias:         attnBias,
 		HiddenAct:             hiddenAct,
 		AttnOutputGate:        attnOutputGate,
+		LearnedPosEmbed:       raw.ModelType == "gpt2",
+		NonGatedMLP:           raw.ModelType == "gpt2",
 		EmbeddingMultiplier:   embMul,
 		AttentionScale:        attnScale,
 		ResidualMultiplier:    residMul,
 		LogitsScaling:         logitsScale,
+		LogitScale:            logitScale,
 		NormPlacement:         normPlacement,
 		QKNorm:                qkNorm,
 		AttnQueryBeta:         queryBeta,

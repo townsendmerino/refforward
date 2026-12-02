@@ -23,7 +23,7 @@ func defaultRopeTheta(modelType string) float64 {
 		return 2000000.0
 	case "ministral3", "qwen2_5_vl":
 		return 1000000.0
-	case "olmo3", "qwen3_vl":
+	case "olmo3", "qwen3_vl", "cohere":
 		return 500000.0
 	default:
 		return 10000.0
@@ -31,16 +31,27 @@ func defaultRopeTheta(modelType string) float64 {
 }
 
 func resolveHiddenAct(raw *rawLlamaConfig) (Activation, error) {
-	if raw.ModelType == "spark2_5" {
+	switch raw.ModelType {
+	case "spark2_5":
 		if raw.HiddenAct == "" || raw.HiddenAct == "gelu" {
 			return ActGELU, nil
 		}
 		return 0, fmt.Errorf("unsupported hidden_act %q for spark2_5 (only gelu is implemented)", raw.HiddenAct)
+	case "gpt2":
+		switch raw.ActivationFunction {
+		case "", "gelu_new", "gelu_pytorch_tanh":
+			return ActGELUNew, nil
+		case "gelu":
+			return ActGELU, nil
+		default:
+			return 0, fmt.Errorf("unsupported activation_function %q for gpt2 (only gelu_new, gelu_pytorch_tanh, and gelu are implemented)", raw.ActivationFunction)
+		}
+	default:
+		if raw.HiddenAct != "" && raw.HiddenAct != "silu" {
+			return 0, fmt.Errorf("unsupported hidden_act %q (only silu is implemented)", raw.HiddenAct)
+		}
+		return ActSiLU, nil
 	}
-	if raw.HiddenAct != "" && raw.HiddenAct != "silu" {
-		return 0, fmt.Errorf("unsupported hidden_act %q (only silu is implemented)", raw.HiddenAct)
-	}
-	return ActSiLU, nil
 }
 
 // resolveAttnOutputGate validates Spark 2.5's head-wise sigmoid attention output
