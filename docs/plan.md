@@ -66,9 +66,10 @@ per architecture.
   `name=quantity` selection, while keeping v0.4.0's no-`meta` MiniLM output byte-identical.
 
   goinfer's tiny-fixture and real-checkpoint goldens for C1, C2, C3 and C5 (25 goldens) moved to
-  `refforward decode` in the same pattern. The Python that built those fixtures and their original HF
-  goldens now lives in `anchors/`: it is the HF side of refforward's anchors, run only when an
-  architecture is re-anchored or a fixture must change.
+  `refforward decode` in the same pattern. refforward itself contains no Python: `docs/anchors.md`
+  names, for every HF golden in `testdata/`, the script and the goinfer or aikit commit that produced
+  it. Those scripts are needed only to anchor a new family, change a frozen fixture, or re-check the
+  reference itself.
 
   Two things must be settled before the rest of the families switch:
 
