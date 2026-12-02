@@ -65,6 +65,11 @@ per architecture.
   order-preserving JSON output, `meta` validation against checkpoint config, and `-emit`
   `name=quantity` selection, while keeping v0.4.0's no-`meta` MiniLM output byte-identical.
 
+  goinfer's tiny-fixture and real-checkpoint goldens for C1, C2, C3 and C5 (25 goldens) moved to
+  `refforward decode` in the same pattern. The Python that built those fixtures and their original HF
+  goldens now lives in `anchors/`: it is the HF side of refforward's anchors, run only when an
+  architecture is re-anchored or a fixture must change.
+
   Two things must be settled before the rest of the families switch:
 
   1. **Tiny-fixture scripts do two jobs.** Most `pin_*_tiny.py` scripts build the random
