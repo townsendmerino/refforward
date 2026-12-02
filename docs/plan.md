@@ -76,10 +76,20 @@ per architecture.
      rejected: it would produce different random weights from PyTorch's, so every fixture it
      wrote would need a new HF anchor.
   2. **goinfer has a second golden schema.** Several families (granite, smollm3, ministral3,
-     olmo3) store `ids`, `argmax`, `top_k`, `sample` and `stats`, with full logits in a
-     separate gitignored `*_full.json`; tiny text goldens also carry a `config` block. The
-     CLI writes only the `prompt_ids`/`last_logits`/`continuation_ids` schema, so it needs a
-     second output mode before those families can switch.
+     olmo3, mixtral, qwen3moe, gpt2) store `ids`, `argmax`, `argmax_token`, `top_k`, `sample` and
+     `stats`, with full logits in a separate gitignored `*_full.json`; tiny text goldens also
+     carry a `config` block and varied passthrough fields. **Done:** `refforward decode` reads a
+     committed inputs JSON file (`meta`, optional `ids_field`, `sample_ids`, `expect_argmax`,
+     `expect_continuation_ids`, `key_order`), validates known checkpoint-shape fields in `meta`
+     against `config.json`, refuses to pass through non-empty tokenizer-derived strings
+     (`argmax_token`, `continuation_text`) unless the computed token IDs match the expected IDs,
+     emits any `-emit name=quantity` combination (`argmax`, `vocab_size`, `last_logits`, `n_new`,
+     `continuation_ids`, `stats`, `top_k`, `sample`, `scalar_position_logits_cosine`), preserves
+     exact key order, and writes the optional `-full-out` companion file, while leaving the
+     no-subcommand CLI output unchanged. This covers 27 of 29 anchored goinfer decoder goldens
+     (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, and `qwen3_real`); only the
+     standalone `glm_ocr_rope` op golden (no checkpoint/forward) and `flint_tiny`'s embedded
+     `window_513` config-override multi-checkpoint section remain outside single-prompt decode.
 
 ## Open question: HF anchor precision (`f32` vs `bf16`)
 

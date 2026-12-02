@@ -4,6 +4,19 @@
 // With no subcommand it runs a decoder on -prompt-ids and writes the last-token
 // logits and a greedy continuation.
 //
+// `refforward decode` runs a causal decoder checkpoint on an inputs JSON file
+// (`{"meta": {...}, "ids_field": "prompt_ids", "sample_ids": [...],
+// "expect_argmax": ..., "expect_continuation_ids": [...], "key_order": [...]}`),
+// copying `meta` keys verbatim (validating known checkpoint-shape fields against
+// config.json and guarding tokenizer-derived strings `argmax_token` /
+// `continuation_text` against the computed token IDs), computing the fields
+// selected by `-emit` (`name=quantity` pairs: `argmax`, `vocab_size`,
+// `last_logits`, `n_new`, `continuation_ids`, `stats`, `top_k`, `sample`,
+// `scalar_position_logits_cosine`; default
+// `argmax=argmax,last_logits=last_logits,n_new=n_new,continuation_ids=continuation_ids`),
+// preserving exact key order, and optionally writing a companion full-logits
+// JSON file (`-full-out`).
+//
 // `refforward encode` runs a bidirectional encoder checkpoint on every case of
 // an inputs JSON file (`{"meta": {...}, "ids_field": "input_ids", "cases": [{...}]}`),
 // copying `meta` keys to the top level in input order (validating known checkpoint
@@ -42,8 +55,13 @@ type Golden struct {
 
 func main() {
 	args, run := os.Args[1:], run
-	if len(args) > 0 && args[0] == "encode" {
-		args, run = args[1:], runEncode
+	if len(args) > 0 {
+		switch args[0] {
+		case "decode":
+			args, run = args[1:], runDecode
+		case "encode":
+			args, run = args[1:], runEncode
+		}
 	}
 	if err := run(args, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "refforward: %v\n", err)
