@@ -384,6 +384,18 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 			logitMaxDiff:   1e-5,
 		},
 		{
+			name:          "gemma_forward",
+			goldenRel:     "testdata/gemma_forward_golden.json",
+			realCkptDir:   "gemma-3-270m",
+			idsField:      "ids",
+			nNew:          -1,
+			topK:          32,
+			emit:          emitSummary,
+			needsKeyOrder: true,
+			logitMaxDiff:  2e-5,
+			sumRelTol:     1e-6,
+		},
+		{
 			name:          "gpt2_forward",
 			goldenRel:     "testdata/gpt2_forward_golden.json",
 			fullRel:       "testdata/gpt2_forward_full.json",

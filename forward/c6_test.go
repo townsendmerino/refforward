@@ -69,6 +69,50 @@ func TestAnchorGemma3VLTiny(t *testing.T) {
 	)
 }
 
+// TestAnchorGemma3RealOptIn anchors the released google/gemma-3-270m against HF's
+// float32 next-token logits (top 32 and 256 sampled ids) when REFFORWARD_MODELS_DIR
+// points at a directory containing gemma-3-270m/.
+func TestAnchorGemma3RealOptIn(t *testing.T) {
+	t.Parallel()
+	ckptDir := requireEncoderModelDir(t, "gemma-3-270m")
+	raw, err := os.ReadFile(filepath.Join("..", "testdata", "gemma_forward_golden.json"))
+	if err != nil {
+		t.Fatalf("read gemma_forward_golden.json: %v", err)
+	}
+	var g gpt2SummaryGolden
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatalf("parse gemma_forward_golden.json: %v", err)
+	}
+	m, err := Load(ckptDir)
+	if err != nil {
+		t.Fatalf("Load(gemma-3-270m): %v", err)
+	}
+	defer m.Close()
+	logits, err := m.LastLogits(g.IDs)
+	if err != nil {
+		t.Fatalf("LastLogits: %v", err)
+	}
+	if len(logits) != g.VocabSize || Argmax(logits) != g.Argmax {
+		t.Fatalf("vocab=%d argmax=%d, want %d and %d", len(logits), Argmax(logits), g.VocabSize, g.Argmax)
+	}
+	pairs := slices.Concat(g.TopK, g.Sample)
+	if len(pairs) == 0 {
+		t.Fatal("golden has no top_k or sample logits")
+	}
+	var got, want []float64
+	for _, kv := range pairs {
+		got = append(got, logits[int(kv[0])])
+		want = append(want, kv[1])
+	}
+	cos, diff := cosine(got, want), maxAbsDiff(got, want)
+	t.Logf("gemma-3-270m anchor: argmax=%d, %d logits, cosine=%.10f max_abs_diff=%.3e", g.Argmax, len(pairs), cos, diff)
+	// HF in full float64 is 1.08e-5 from this float32 golden, the same distance as
+	// refforward (docs/anchors.md, "Gemma 3 270M bar").
+	if cos < 0.99999 || diff > 2e-5 {
+		t.Errorf("cosine=%.10f max_abs_diff=%.3e, want >= 0.99999 and <= 2e-5", cos, diff)
+	}
+}
+
 func TestAnchorGemma4MoEKVTiny(t *testing.T) {
 	t.Parallel()
 	runTextAnchor(

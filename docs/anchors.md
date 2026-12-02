@@ -45,6 +45,7 @@ the commit given here: `git show <commit>:<path>`.
 | `gemma2_forward_golden.json`, `_full.json` (+ `gemma2-tiny/`) | `scripts/pin_gemma_tiny.py` | `c14d53cef` |
 | `gemma2-hd_forward_golden.json`, `_full.json` (+ `gemma2-hd-tiny/`) | `scripts/pin_gemma_tiny.py` | `c14d53cef` |
 | `gemma3_vl_tiny_text_golden.json` (+ `gemma3-vl-tiny/`) | `scripts/pin_gemma3_vl_tiny.py` | `c14d53cef` |
+| `gemma_forward_golden.json` (google/gemma-3-270m, opt-in) | `scripts/pin_gemma_forward.py` | aikit `57673f2` |
 | `gemma4_moe_kv_forward_golden.json` (+ `gemma4-moe-kv-tiny/`) | `scripts/pin_gemma4_moe_kv_forward.py` | `c14d53cef` |
 | `gemma4_moe_ffn_golden.json` (uses `gemma4-moe-kv-tiny/`) | `scripts/pin_gemma4_moe_ffn.py` | `c14d53cef` |
 | `gemma4_dense_twogeom_golden.json` (checkpoint gitignored in goinfer `testdata/gemma4-dense-twogeom-tiny/`) | `scripts/pin_gemma4_dense_twogeom.py` | `c14d53cef` |
@@ -65,6 +66,12 @@ The same modelling code with its float32 casts (RMSNorm, RoPE, softmax) raised t
 | HF float64 vs golden | 7.82e-5 | 3.092e-5 |
 | refforward vs golden | 7.82e-5 | 3.092e-5 |
 | refforward vs HF float64 | 1.4e-13 | 3.7e-14 |
+
+### Gemma 3 270M bar
+
+The released `google/gemma-3-270m` has logits of magnitude 21, and its float32 golden is held to 2e-5 instead of 1e-5.
+HF's modelling code (transformers 5.19.0) with its float32 casts raised to float64 is 1.08e-5 from the golden at worst,
+the same distance as refforward, and agrees with refforward to 5.7e-14.
 
 ## Encoder goldens (from aikit, in `testdata/aikit/`)
 
