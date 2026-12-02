@@ -154,8 +154,9 @@ type LayerConfig struct {
 // Llama holds the resolved hyperparameters for a causal decoder (llama, qwen2,
 // qwen3, mistral, phi3, internlm2, internlm3, dense granite, smollm3,
 // ministral3, olmo3, spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and
-// qwen3_vl, cohere, cohere2, gpt2, plus sparse MoE decoders mixtral, qwen2_moe,
-// qwen3_moe, glm4_moe, flint, llama4, and laguna).
+// qwen3_vl, cohere, cohere2, gpt2, gemma, gemma2, gemma3, gemma4, sparse MoE
+// decoders mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, and
+// MLA decoders deepseek_v2, deepseek_v3, kimi_k2).
 type Llama struct {
 	ModelType             string
 	VocabSize             int
@@ -203,6 +204,7 @@ type Llama struct {
 	AttnTempTuning     bool    // Llama 4 NoPE query temperature tuning
 	AttnTempFloorScale int     // Llama 4 floor_scale
 	AttnTempScale      float64 // Llama 4 attn_scale
+	MLA                MLAConfig
 	MoE                MoEConfig
 	Layers             []LayerConfig
 }
@@ -233,9 +235,10 @@ func Parse(data []byte) (Llama, error) {
 		"spark2_5", "glm_ocr", "qwen2_5_vl", "qwen3_vl",
 		"cohere", "cohere2", "gpt2",
 		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna",
-		"gemma", "gemma2", "gemma3", "gemma4":
+		"gemma", "gemma2", "gemma3", "gemma4",
+		"deepseek_v2", "deepseek_v3", "kimi_k2":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2)", raw.ModelType)
 	}
 
 	logitScale, err := resolveC5Fields(&raw)
@@ -243,6 +246,10 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, err
 	}
 	gemmaRes, err := resolveGemmaFields(&raw)
+	if err != nil {
+		return Llama{}, err
+	}
+	mlaCfg, err := resolveMLAFields(&raw)
 	if err != nil {
 		return Llama{}, err
 	}
@@ -290,7 +297,11 @@ func Parse(data []byte) (Llama, error) {
 	}
 
 	headDim := raw.HeadDim
-	if headDim == 0 {
+	if mlaCfg.Enabled() {
+		// DeepseekV2Config and DeepseekV3Config set head_dim = qk_rope_head_dim
+		// and decouple query/key/value widths from hidden_size / num_attention_heads.
+		headDim = mlaCfg.QKRopeHeadDim
+	} else if headDim == 0 {
 		if raw.HiddenSize%raw.NumAttentionHeads != 0 {
 			return Llama{}, fmt.Errorf("hidden_size (%d) not divisible by num_attention_heads (%d) and head_dim omitted", raw.HiddenSize, raw.NumAttentionHeads)
 		}
@@ -373,6 +384,9 @@ func Parse(data []byte) (Llama, error) {
 	if err != nil {
 		return Llama{}, err
 	}
+	if mlaCfg.Enabled() {
+		attnScale = mlaAttentionScale(mlaCfg.QKHeadDim(), summaryRoPE)
+	}
 
 	tempTuning, tempFloor, tempScale, err := resolveLlama4TempTuning(&raw)
 	if err != nil {
@@ -446,6 +460,7 @@ func Parse(data []byte) (Llama, error) {
 		AttnTempTuning:          tempTuning,
 		AttnTempFloorScale:      tempFloor,
 		AttnTempScale:           tempScale,
+		MLA:                     mlaCfg,
 		MoE:                     moeCfg,
 		Layers:                  layers,
 	}, nil

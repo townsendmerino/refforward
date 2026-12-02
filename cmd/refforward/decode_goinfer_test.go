@@ -396,6 +396,22 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 			sumRelTol:     1e-6,
 		},
 		{
+			name:         "deepseek_tiny_text",
+			goldenRel:    "testdata/deepseek_tiny_text_golden.json",
+			tinyCkptDir:  "deepseek-tiny",
+			nNew:         6,
+			emit:         emitTextDefault,
+			logitMaxDiff: 1e-5,
+		},
+		{
+			name:           "kimi_tiny_text",
+			goldenRel:      "testdata/kimi_tiny_text_golden.json",
+			goinferCkptDir: "kimi-tiny",
+			nNew:           6,
+			emit:           emitTextDefault,
+			logitMaxDiff:   1e-5,
+		},
+		{
 			name:          "gpt2_forward",
 			goldenRel:     "testdata/gpt2_forward_golden.json",
 			fullRel:       "testdata/gpt2_forward_full.json",

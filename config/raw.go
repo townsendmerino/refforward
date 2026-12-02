@@ -116,6 +116,18 @@ type rawLlamaConfig struct {
 	EnableMoEBlock             *bool                          `json:"enable_moe_block"`
 	TopKExperts                *int                           `json:"top_k_experts"`
 	PerLayerConfig             map[string]rawPerLayerOverride `json:"per_layer_config"`
+
+	// C7 Multi-head Latent Attention (DeepSeek V2 / V3, Kimi K2) fields.
+	QLoRARank      optNullableInt `json:"q_lora_rank"`
+	KVLoRARank     *int           `json:"kv_lora_rank"`
+	QKNopeHeadDim  *int           `json:"qk_nope_head_dim"`
+	QKRopeHeadDim  *int           `json:"qk_rope_head_dim"`
+	VHeadDim       *int           `json:"v_head_dim"`
+	QKHeadDim      *int           `json:"qk_head_dim"`
+	RopeInterleave *bool          `json:"rope_interleave"`
+	TopKMethod     string         `json:"topk_method"`
+	ScoringFunc    string         `json:"scoring_func"`
+	MoELayerFreq   *int           `json:"moe_layer_freq"`
 }
 
 // rawRopeCfg is a single rope_scaling / rope_parameters object.

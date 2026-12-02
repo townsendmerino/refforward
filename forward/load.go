@@ -220,6 +220,7 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 	inter := l.intermediateSize
 	qDim := nHeads * headDim
 	kvDim := nKV * headDim
+	var v safetensors.View
 	var err error
 
 	switch cfg.NormPlacement {
@@ -283,43 +284,48 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 		}
 	}
 
-	v, err := viewTensor(store, pfx+"self_attn.q_proj.weight", qDim, cfg.HiddenSize)
-	if err != nil {
-		return err
-	}
-	l.qWeight = contigMatrix(v)
-	if !l.isKVShared {
-		if v, err = viewTensor(store, pfx+"self_attn.k_proj.weight", kvDim, cfg.HiddenSize); err != nil {
+	if cfg.MLA.Enabled() {
+		if l.mla, err = loadMLAAttention(cfg, store, pfx); err != nil {
 			return err
 		}
-		l.kWeight = contigMatrix(v)
-		if !l.vFromK {
-			if v, err = viewTensor(store, pfx+"self_attn.v_proj.weight", kvDim, cfg.HiddenSize); err != nil {
+	} else {
+		if v, err = viewTensor(store, pfx+"self_attn.q_proj.weight", qDim, cfg.HiddenSize); err != nil {
+			return err
+		}
+		l.qWeight = contigMatrix(v)
+		if !l.isKVShared {
+			if v, err = viewTensor(store, pfx+"self_attn.k_proj.weight", kvDim, cfg.HiddenSize); err != nil {
 				return err
 			}
-			l.vWeight = contigMatrix(v)
+			l.kWeight = contigMatrix(v)
+			if !l.vFromK {
+				if v, err = viewTensor(store, pfx+"self_attn.v_proj.weight", kvDim, cfg.HiddenSize); err != nil {
+					return err
+				}
+				l.vWeight = contigMatrix(v)
+			}
 		}
-	}
-	if v, err = viewTensor(store, pfx+"self_attn.o_proj.weight", cfg.HiddenSize, qDim); err != nil {
-		return err
-	}
-	l.oWeight = contigMatrix(v)
+		if v, err = viewTensor(store, pfx+"self_attn.o_proj.weight", cfg.HiddenSize, qDim); err != nil {
+			return err
+		}
+		l.oWeight = contigMatrix(v)
 
-	if cfg.AttentionBias {
-		if l.qBias, err = readTensor(store, pfx+"self_attn.q_proj.bias", qDim); err != nil {
-			return err
-		}
-		if l.kBias, err = readTensor(store, pfx+"self_attn.k_proj.bias", kvDim); err != nil {
-			return err
-		}
-		if l.vBias, err = readTensor(store, pfx+"self_attn.v_proj.bias", kvDim); err != nil {
-			return err
-		}
-		// Qwen2 and Qwen2.5-VL omit o_proj.bias even when QKV biases are present;
-		// other bias-enabled families include it.
-		if store.Has(pfx + "self_attn.o_proj.bias") {
-			if l.oBias, err = readTensor(store, pfx+"self_attn.o_proj.bias", cfg.HiddenSize); err != nil {
+		if cfg.AttentionBias {
+			if l.qBias, err = readTensor(store, pfx+"self_attn.q_proj.bias", qDim); err != nil {
 				return err
+			}
+			if l.kBias, err = readTensor(store, pfx+"self_attn.k_proj.bias", kvDim); err != nil {
+				return err
+			}
+			if l.vBias, err = readTensor(store, pfx+"self_attn.v_proj.bias", kvDim); err != nil {
+				return err
+			}
+			// Qwen2 and Qwen2.5-VL omit o_proj.bias even when QKV biases are present;
+			// other bias-enabled families include it.
+			if store.Has(pfx + "self_attn.o_proj.bias") {
+				if l.oBias, err = readTensor(store, pfx+"self_attn.o_proj.bias", cfg.HiddenSize); err != nil {
+					return err
+				}
 			}
 		}
 	}

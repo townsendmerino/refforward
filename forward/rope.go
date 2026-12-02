@@ -196,3 +196,24 @@ func applyRoPE(vec []float64, nHeads, headDim int, pos [3]int, invFreq []float64
 		}
 	}
 }
+
+// applyRoPEInterleave implements DeepSeek V3 / Kimi K2's interleaved RoPE
+// (apply_rotary_pos_emb_interleave in modeling_deepseek_v3.py when
+// rope_interleave=True): adjacent input pairs (2i, 2i+1) are rotated by angle
+// pos[0]*invFreq[i] and written out in half-split NeoX order (i, i+half).
+func applyRoPEInterleave(vec []float64, nHeads, headDim int, pos [3]int, invFreq []float64, attnFactor float64) {
+	half := len(invFreq)
+	tmp := make([]float64, 2*half)
+	for h := range nHeads {
+		head := vec[h*headDim : (h+1)*headDim]
+		for i := range half {
+			angle := float64(pos[0]) * invFreq[i]
+			c, s := fmath.Cos(angle)*attnFactor, fmath.Sin(angle)*attnFactor
+			x1 := head[2*i]
+			x2 := head[2*i+1]
+			tmp[i] = float64(x1*c) - float64(x2*s)
+			tmp[i+half] = float64(x2*c) + float64(x1*s)
+		}
+		copy(head[:2*half], tmp)
+	}
+}

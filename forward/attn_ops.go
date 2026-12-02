@@ -196,6 +196,7 @@ func applyAttnOutputGate(attnOuts, h [][]float64, gateWeight weightMatrix, act c
 // attnSpec describes how attendHeads scores and masks keys.
 type attnSpec struct {
 	nHeads, nKV, headDim int
+	vHeadDim             int       // value/output head width (0 means equal to headDim)
 	scale                float64   // multiplies q.k before softcap and softmax
 	softcap              float64   // > 0 applies cap*tanh(score/cap) (Gemma 2)
 	sinks                []float64 // optional learned per-head sink logits (Flint)
@@ -204,21 +205,28 @@ type attnSpec struct {
 }
 
 // attendHeads runs grouped-query scaled dot-product attention over prepared
-// [seqLen][heads*headDim] projections and returns the concatenated head outputs
-// before the output projection.
+// [seqLen][heads*headDim] query/key projections and [seqLen][nKV*vHeadDim]
+// value projections, returning the concatenated [seqLen][nHeads*vHeadDim]
+// head outputs before the output projection.
 func attendHeads(qs, ks, vs [][]float64, spec attnSpec) [][]float64 {
 	groupSize := spec.nHeads / spec.nKV
 	headDim := spec.headDim
+	vHeadDim := spec.vHeadDim
+	if vHeadDim == 0 {
+		vHeadDim = headDim
+	}
 	out := make([][]float64, len(qs))
 	for pos := range qs {
-		attnOut := make([]float64, spec.nHeads*headDim)
+		attnOut := make([]float64, spec.nHeads*vHeadDim)
 		start, end := spec.keyRange(pos)
 		scores := make([]float64, end-start)
 		for hd := range spec.nHeads {
-			kvLo := hd / groupSize * headDim
+			kvIdx := hd / groupSize
+			kLo := kvIdx * headDim
+			vLo := kvIdx * vHeadDim
 			qHead := qs[pos][hd*headDim : (hd+1)*headDim]
 			for k := range scores {
-				scores[k] = dot(qHead, ks[start+k][kvLo:kvLo+headDim]) * spec.scale
+				scores[k] = dot(qHead, ks[start+k][kLo:kLo+headDim]) * spec.scale
 			}
 			if spec.softcap > 0 {
 				softcapInPlace(scores, spec.softcap)
@@ -228,10 +236,10 @@ func attendHeads(qs, ks, vs [][]float64, spec attnSpec) [][]float64 {
 			} else {
 				softmaxInPlace(scores)
 			}
-			outHead := attnOut[hd*headDim : (hd+1)*headDim]
+			outHead := attnOut[hd*vHeadDim : (hd+1)*vHeadDim]
 			for k, w := range scores {
-				vHead := vs[start+k][kvLo : kvLo+headDim]
-				for d := range headDim {
+				vHead := vs[start+k][vLo : vLo+vHeadDim]
+				for d := range vHeadDim {
 					outHead[d] += float64(w * vHead[d])
 				}
 			}

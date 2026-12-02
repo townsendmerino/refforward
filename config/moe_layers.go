@@ -157,9 +157,9 @@ func resolveMoELayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) (layerT
 			}
 		}
 
-	case "glm4_moe":
+	case "glm4_moe", "deepseek_v2", "deepseek_v3", "kimi_k2":
 		if raw.SlidingWindow != nil && *raw.SlidingWindow > 0 {
-			return nil, nil, nil, fmt.Errorf("sliding_window=%d is not implemented for glm4_moe", *raw.SlidingWindow)
+			return nil, nil, nil, fmt.Errorf("sliding_window=%d is not implemented for %s", *raw.SlidingWindow, raw.ModelType)
 		}
 		for i := range n {
 			layerTypes[i] = "full_attention"
