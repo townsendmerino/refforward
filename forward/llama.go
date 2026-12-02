@@ -440,7 +440,6 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, 
 	}
 	qDim := nHeads * headDim
 	kvDim := nKV * headDim
-	groupSize := nHeads / nKV
 
 	qs := linearBatch(h, layer.qWeight, layer.qBias, qDim, hSize)
 	applyQKNorm(qs, layer.qNorm, m.cfg.QKNorm, m.cfg.NormKind, nHeads, headDim, m.cfg.RMSNormEps)
@@ -484,40 +483,17 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, 
 		}
 	}
 
-	attnOuts := make([][]float64, seqLen)
-	for pos := range seqLen {
-		attnOut := make([]float64, qDim)
-		start := attnWindowStart(pos, layer.slidingWindow, layer.chunkSize)
-		nKeys := pos - start + 1
-		scores := make([]float64, nKeys)
-		for hd := range nHeads {
-			kvHead := hd / groupSize
-			qHead := qs[pos][hd*headDim : (hd+1)*headDim]
-			for k := range nKeys {
-				t := start + k
-				kHead := ks[t][kvHead*headDim : (kvHead+1)*headDim]
-				scores[k] = dot(qHead, kHead) * m.cfg.AttentionScale
-			}
-			if m.cfg.AttnLogitSoftcap > 0 {
-				softcapInPlace(scores, m.cfg.AttnLogitSoftcap)
-			}
-			if layer.attnSinks != nil {
-				softmaxWithSinkInPlace(scores, layer.attnSinks[hd])
-			} else {
-				softmaxInPlace(scores)
-			}
-			outHead := attnOut[hd*headDim : (hd+1)*headDim]
-			for k := range nKeys {
-				w := scores[k]
-				t := start + k
-				vHead := vs[t][kvHead*headDim : (kvHead+1)*headDim]
-				for d := range headDim {
-					outHead[d] += float64(w * vHead[d])
-				}
-			}
-		}
-		attnOuts[pos] = attnOut
-	}
+	attnOuts := attendHeads(qs, ks, vs, attnSpec{
+		nHeads:  nHeads,
+		nKV:     nKV,
+		headDim: headDim,
+		scale:   m.cfg.AttentionScale,
+		softcap: m.cfg.AttnLogitSoftcap,
+		sinks:   layer.attnSinks,
+		keyRange: func(pos int) (int, int) {
+			return attnWindowStart(pos, layer.slidingWindow, layer.chunkSize), pos + 1
+		},
+	})
 	if layer.attnGateAct != config.AttnGateNone {
 		applyAttnOutputGate(attnOuts, h, layer.attnGateWeight, layer.attnGateAct, layer.attnGatePerElement, nHeads, headDim, hSize)
 	}

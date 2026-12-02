@@ -416,7 +416,7 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 	l.downWeight = contigMatrix(v)
 
 	if cfg.HiddenSizePerLayerInput > 0 {
-		if l.ple, err = loadGemmaPLELayer(cfg, store, pfx); err != nil {
+		if l.ple, err = loadGemmaPLELayer(store, pfx, cfg.HiddenSizePerLayerInput, cfg.HiddenSize); err != nil {
 			return err
 		}
 	}

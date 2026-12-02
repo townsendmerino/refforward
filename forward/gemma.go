@@ -59,9 +59,7 @@ func loadGemmaPLEModel(cfg config.Llama, store *safetensors.Store, basePfx strin
 	}, nil
 }
 
-func loadGemmaPLELayer(cfg config.Llama, store *safetensors.Store, pfx string) (*gemmaPLELayer, error) {
-	pleDim := cfg.HiddenSizePerLayerInput
-	hSize := cfg.HiddenSize
+func loadGemmaPLELayer(store *safetensors.Store, pfx string, pleDim, hSize int) (*gemmaPLELayer, error) {
 	gateV, err := viewTensor(store, pfx+"per_layer_input_gate.weight", pleDim, hSize)
 	if err != nil {
 		return nil, err
@@ -126,6 +124,29 @@ func loadGemma4MoEBlock(cfg config.Llama, store *safetensors.Store, pfx string) 
 	}, nil
 }
 
+// projectPLE computes the context-aware per-layer embeddings [seqLen][nLayers][pleDim]
+// from the scaled token embeddings emb:
+//
+//	per_layer_projection_norm(reshape(per_layer_model_projection(emb) / sqrt(hidden)))
+//
+// It is all of EmbeddingGemma 2's PLE and one of Gemma 4's two branches.
+func projectPLE(emb [][]float64, proj weightMatrix, norm []float64, nLayers, pleDim int, eps float64) [][][]float64 {
+	hSize := len(emb[0])
+	scale := 1.0 / math.Sqrt(float64(hSize))
+	projected := linearBatch(emb, proj, nil, nLayers*pleDim, hSize)
+	out := make([][][]float64, len(emb))
+	for pos, row := range projected {
+		for d := range row {
+			row[d] *= scale
+		}
+		out[pos] = make([][]float64, nLayers)
+		for l := range nLayers {
+			out[pos][l] = rmsNorm(row[l*pleDim:(l+1)*pleDim], norm, eps)
+		}
+	}
+	return out
+}
+
 // computePLEInputs computes Gemma 4's per-layer embeddings [seqLen][numLayers][pleDim]:
 //
 //	tokPLE = embed_tokens_per_layer[id] * sqrt(pleDim)
@@ -140,15 +161,12 @@ func (m *Model) computePLEInputs(inputIDs []int, emb [][]float64) ([][][]float64
 	pleDim := m.cfg.HiddenSizePerLayerInput
 	packedDim := nLayers * pleDim
 	tokScale := math.Sqrt(float64(pleDim))
-	projScale := 1.0 / math.Sqrt(float64(m.cfg.HiddenSize))
 	combineScale := 1.0 / math.Sqrt2
 
-	// Context-aware branch: linear projection of scaled embeddings, scaled by
-	// 1/sqrt(hidden_size), reshaped per layer, and RMS-normalized per layer.
-	projRaw := linearBatch(emb, m.ple.modelProjection, nil, packedDim, m.cfg.HiddenSize)
+	// Context-aware branch.
+	out := projectPLE(emb, m.ple.modelProjection, m.ple.projectionNorm, nLayers, pleDim, m.cfg.RMSNormEps)
 
 	// Token-identity branch + combine.
-	out := make([][][]float64, seqLen)
 	tokBuf := make([]float64, packedDim)
 	for pos, id := range inputIDs {
 		if id < 0 || id >= m.cfg.VocabSizePerLayerInput {
@@ -157,22 +175,14 @@ func (m *Model) computePLEInputs(inputIDs []int, emb [][]float64) ([][][]float64
 		if err := m.ple.embedTokensPerLayer.DecodeFloat64(tokBuf, id*packedDim); err != nil {
 			return nil, fmt.Errorf("decode per-layer embedding row %d: %w", id, err)
 		}
-		perLayer := make([][]float64, nLayers)
 		for l := range nLayers {
 			lo := l * pleDim
-			ctxSlice := make([]float64, pleDim)
-			for d := range pleDim {
-				ctxSlice[d] = projRaw[pos][lo+d] * projScale
-			}
-			ctxNorm := rmsNorm(ctxSlice, m.ple.projectionNorm, m.cfg.RMSNormEps)
-			combined := make([]float64, pleDim)
+			ple := out[pos][l]
 			for d := range pleDim {
 				tokVal := float64(tokBuf[lo+d] * tokScale)
-				combined[d] = (ctxNorm[d] + tokVal) * combineScale
+				ple[d] = (ple[d] + tokVal) * combineScale
 			}
-			perLayer[l] = combined
 		}
-		out[pos] = perLayer
 	}
 	return out, nil
 }

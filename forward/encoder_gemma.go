@@ -157,23 +157,8 @@ func loadEmbeddingGemma2Encoder(cfg config.Encoder, store *safetensors.Store) (*
 		l.downWeight = contigMatrix(v)
 
 		if g.hasPLE {
-			pleDim := cfg.HiddenSizePerLayerInput
-			gateV, err := viewTensor(store, lpfx+"ple_block.per_layer_input_gate.weight", pleDim, hSize)
-			if err != nil {
+			if l.ple, err = loadGemmaPLELayer(store, lpfx+"ple_block.", cfg.HiddenSizePerLayerInput, hSize); err != nil {
 				return nil, err
-			}
-			projV, err := viewTensor(store, lpfx+"ple_block.per_layer_projection.weight", hSize, pleDim)
-			if err != nil {
-				return nil, err
-			}
-			postNorm, err := readTensor(store, lpfx+"ple_block.post_per_layer_input_norm.weight", hSize)
-			if err != nil {
-				return nil, err
-			}
-			l.ple = &gemmaPLELayer{
-				inputGate:  contigMatrix(gateV),
-				projection: contigMatrix(projV),
-				postNorm:   postNorm,
 			}
 		}
 
@@ -262,23 +247,7 @@ func (e *Encoder) forwardEmbeddingGemma2(inputIDs []int, recordLayers bool) ([][
 	// ple[pos][l] = rmsNorm(per_layer_model_projection(emb[pos])[l] / sqrt(hidden_size)).
 	var pleInputs [][][]float64
 	if g.hasPLE {
-		pleDim := cfg.HiddenSizePerLayerInput
-		packedDim := cfg.NumHiddenLayers * pleDim
-		projScale := 1.0 / embScale
-		projRaw := linearBatch(x, g.pleModelProjection, nil, packedDim, hSize)
-		pleInputs = make([][][]float64, seqLen)
-		for pos := range seqLen {
-			perLayer := make([][]float64, cfg.NumHiddenLayers)
-			for l := range cfg.NumHiddenLayers {
-				lo := l * pleDim
-				slice := make([]float64, pleDim)
-				for d := range pleDim {
-					slice[d] = projRaw[pos][lo+d] * projScale
-				}
-				perLayer[l] = rmsNorm(slice, g.pleProjectionNorm, eps)
-			}
-			pleInputs[pos] = perLayer
-		}
+		pleInputs = projectPLE(x, g.pleModelProjection, g.pleProjectionNorm, cfg.NumHiddenLayers, cfg.HiddenSizePerLayerInput, eps)
 	}
 
 	for l := range g.layers {
@@ -351,7 +320,6 @@ func (e *Encoder) embeddingGemma2Attention(layer *gemmaEncoderLayer, h [][]float
 	headDim := layer.headDim
 	qDim := nHeads * headDim
 	kvDim := nKV * headDim
-	groupSize := nHeads / nKV
 	eps := e.cfg.LayerNormEps
 
 	qs := linearBatch(h, layer.qWeight, nil, qDim, hSize)
@@ -367,34 +335,15 @@ func (e *Encoder) embeddingGemma2Attention(layer *gemmaEncoderLayer, h [][]float
 	}
 	applyVNorm(vs, nKV, headDim, eps)
 
-	attnOuts := make([][]float64, seqLen)
-	for pos := range seqLen {
-		attnOut := make([]float64, qDim)
-		kStart, kEnd := bidirWindowRange(pos, seqLen, layer.slidingWindow)
-		nKeys := kEnd - kStart
-		scores := make([]float64, nKeys)
-		for hd := range nHeads {
-			kvHead := hd / groupSize
-			qHead := qs[pos][hd*headDim : (hd+1)*headDim]
-			for k := range nKeys {
-				t := kStart + k
-				kHead := ks[t][kvHead*headDim : (kvHead+1)*headDim]
-				// Gemma 4 / EmbeddingGemma 2 attention scaling is 1.0.
-				scores[k] = dot(qHead, kHead)
-			}
-			softmaxInPlace(scores)
-			outHead := attnOut[hd*headDim : (hd+1)*headDim]
-			for k := range nKeys {
-				w := scores[k]
-				t := kStart + k
-				vHead := vs[t][kvHead*headDim : (kvHead+1)*headDim]
-				for d := range headDim {
-					outHead[d] += float64(w * vHead[d])
-				}
-			}
-		}
-		attnOuts[pos] = attnOut
-	}
+	attnOuts := attendHeads(qs, ks, vs, attnSpec{
+		nHeads:  nHeads,
+		nKV:     nKV,
+		headDim: headDim,
+		scale:   1.0, // Gemma 4 / EmbeddingGemma 2 attention scaling
+		keyRange: func(pos int) (int, int) {
+			return bidirWindowRange(pos, seqLen, layer.slidingWindow)
+		},
+	})
 	return linearBatch(attnOuts, layer.oWeight, nil, hSize, qDim)
 }
 

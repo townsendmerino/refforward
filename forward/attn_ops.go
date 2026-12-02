@@ -192,3 +192,51 @@ func applyAttnOutputGate(attnOuts, h [][]float64, gateWeight weightMatrix, act c
 		}
 	}
 }
+
+// attnSpec describes how attendHeads scores and masks keys.
+type attnSpec struct {
+	nHeads, nKV, headDim int
+	scale                float64   // multiplies q.k before softcap and softmax
+	softcap              float64   // > 0 applies cap*tanh(score/cap) (Gemma 2)
+	sinks                []float64 // optional learned per-head sink logits (Flint)
+	// keyRange returns the half-open range of key positions visible to query pos.
+	keyRange func(pos int) (start, end int)
+}
+
+// attendHeads runs grouped-query scaled dot-product attention over prepared
+// [seqLen][heads*headDim] projections and returns the concatenated head outputs
+// before the output projection.
+func attendHeads(qs, ks, vs [][]float64, spec attnSpec) [][]float64 {
+	groupSize := spec.nHeads / spec.nKV
+	headDim := spec.headDim
+	out := make([][]float64, len(qs))
+	for pos := range qs {
+		attnOut := make([]float64, spec.nHeads*headDim)
+		start, end := spec.keyRange(pos)
+		scores := make([]float64, end-start)
+		for hd := range spec.nHeads {
+			kvLo := hd / groupSize * headDim
+			qHead := qs[pos][hd*headDim : (hd+1)*headDim]
+			for k := range scores {
+				scores[k] = dot(qHead, ks[start+k][kvLo:kvLo+headDim]) * spec.scale
+			}
+			if spec.softcap > 0 {
+				softcapInPlace(scores, spec.softcap)
+			}
+			if spec.sinks != nil {
+				softmaxWithSinkInPlace(scores, spec.sinks[hd])
+			} else {
+				softmaxInPlace(scores)
+			}
+			outHead := attnOut[hd*headDim : (hd+1)*headDim]
+			for k, w := range scores {
+				vHead := vs[start+k][kvLo : kvLo+headDim]
+				for d := range headDim {
+					outHead[d] += float64(w * vHead[d])
+				}
+			}
+		}
+		out[pos] = attnOut
+	}
+	return out
+}
