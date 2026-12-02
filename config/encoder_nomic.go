@@ -227,7 +227,7 @@ func parseNomicBertEncoder(data []byte) (Encoder, error) {
 		if maxPos <= 0 {
 			maxPos = 2048
 		}
-		rotDimF := float64(headDim) * rotFrac
+		rotDimF := float64(float64(headDim) * rotFrac)
 		rotaryDim = int(math.Floor(rotDimF + 0.5))
 		if math.Abs(rotDimF-float64(rotaryDim)) > 1e-9 || rotaryDim <= 0 || rotaryDim%2 != 0 || rotaryDim > headDim {
 			return Encoder{}, fmt.Errorf("nomic_bert rotary_emb_dim (%g from head_dim=%d * fraction=%g) must be a positive even integer <= head_dim", rotDimF, headDim, rotFrac)
