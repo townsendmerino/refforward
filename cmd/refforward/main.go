@@ -1,5 +1,10 @@
 // Command refforward runs a naive float64 reference forward pass on a Hugging
 // Face safetensors checkpoint and writes a golden JSON (or .json.gz) file.
+//
+// With no subcommand it runs a decoder on -prompt-ids and writes the last-token
+// logits and a greedy continuation. `refforward encode` runs an encoder on the
+// cases of an inputs file and writes each case's hidden states and pooled
+// embedding (see EncodeInputs and EncodeGolden).
 package main
 
 import (
@@ -27,7 +32,11 @@ type Golden struct {
 }
 
 func main() {
-	if err := run(os.Args[1:], os.Stderr); err != nil {
+	args, run := os.Args[1:], run
+	if len(args) > 0 && args[0] == "encode" {
+		args, run = args[1:], runEncode
+	}
+	if err := run(args, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "refforward: %v\n", err)
 		os.Exit(1)
 	}
@@ -114,7 +123,7 @@ func run(args []string, stderr io.Writer) (err error) {
 		dest += ".gz"
 	}
 
-	if err := writeGolden(dest, *gz, golden); err != nil {
+	if err := writeJSON(dest, *gz, golden); err != nil {
 		return err
 	}
 	fmt.Fprintf(stderr, "wrote %s  argmax=%d  continuation=%v\n", dest, golden.Argmax, golden.ContinuationIDs)
@@ -141,9 +150,9 @@ func parseIDs(s string) ([]int, error) {
 	return ids, nil
 }
 
-// writeGolden writes g as JSON to path, gzip-compressed when compress is set,
+// writeJSON writes v as JSON to path, gzip-compressed when compress is set,
 // creating parent directories. It reports an encode error before a close error.
-func writeGolden(path string, compress bool, g Golden) error {
+func writeJSON(path string, compress bool, v any) error {
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("mkdir %s: %w", dir, err)
@@ -162,7 +171,7 @@ func writeGolden(path string, compress bool, g Golden) error {
 	}
 
 	enc := json.NewEncoder(w)
-	encErr := enc.Encode(g)
+	encErr := enc.Encode(v)
 
 	var closeErr error
 	if gzw != nil {
