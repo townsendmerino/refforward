@@ -28,7 +28,7 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 	}
 
 	switch wrap.ModelType {
-	case "glm_ocr", "qwen2_5_vl", "qwen3_vl":
+	case "glm_ocr", "qwen2_5_vl", "qwen3_vl", "llama4":
 		trimmed := bytes.TrimSpace(wrap.TextConfig)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 			// Qwen2.5-VL Hub configs may be saved as flat dicts without text_config.
@@ -54,8 +54,8 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 
 		// Merge wrapper and inner tie_word_embeddings matching HF's config classes:
 		// glm_ocr and qwen2_5_vl forward an inner true value when the wrapper leaves
-		// it false/unset; qwen3_vl uses the wrapper value when explicitly set.
-		if wrap.ModelType == "qwen3_vl" {
+		// it false/unset; qwen3_vl and llama4 use the wrapper value when explicitly set.
+		if wrap.ModelType == "qwen3_vl" || wrap.ModelType == "llama4" {
 			if wrap.TieWordEmbeddings != nil {
 				raw.TieWordEmbeddings = wrap.TieWordEmbeddings
 			}
@@ -66,7 +66,7 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 		}
 		return raw, nil
 
-	case "glm_ocr_text", "qwen2_5_vl_text", "qwen3_vl_text":
+	case "glm_ocr_text", "qwen2_5_vl_text", "qwen3_vl_text", "llama4_text":
 		var raw rawLlamaConfig
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return rawLlamaConfig{}, fmt.Errorf("parse config JSON: %w", err)

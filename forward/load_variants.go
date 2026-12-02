@@ -28,7 +28,7 @@ func loadSpark25Layer(cfg config.Llama, store *safetensors.Store, pfx string, l 
 			return err
 		}
 		l.attnGateWeight = contigMatrix(gv)
-		l.hasAttnGate = true
+		l.attnGateAct = cfg.AttnGateAct
 	}
 	oView, err := viewTensor(store, pfx+"self_attn.out_proj.weight", cfg.HiddenSize, qDim)
 	if err != nil {

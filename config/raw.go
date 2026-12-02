@@ -1,0 +1,121 @@
+// Raw JSON config structs mirroring Hugging Face config.json files for all
+// supported causal decoder families. Pointer fields distinguish "absent" from a
+// zero value where the HF default differs from Go's zero.
+
+package config
+
+import "encoding/json"
+
+type rawLlamaConfig struct {
+	ModelType              string          `json:"model_type"`
+	VocabSize              int             `json:"vocab_size"`
+	HiddenSize             int             `json:"hidden_size"`
+	NumHiddenLayers        int             `json:"num_hidden_layers"`
+	NumAttentionHeads      int             `json:"num_attention_heads"`
+	NumKeyValueHeads       int             `json:"num_key_value_heads"`
+	HeadDim                int             `json:"head_dim"`
+	IntermediateSize       int             `json:"intermediate_size"`
+	MaxPositionEmbeddings  int             `json:"max_position_embeddings"`
+	RMSNormEps             *float64        `json:"rms_norm_eps"`
+	RopeTheta              *float64        `json:"rope_theta"`
+	RopeScaling            *rawRopeCfg     `json:"rope_scaling"`
+	RopeParameters         json.RawMessage `json:"rope_parameters"`
+	PartialRotaryFactor    *float64        `json:"partial_rotary_factor"`
+	TieWordEmbeddings      *bool           `json:"tie_word_embeddings"`
+	AttentionBias          *bool           `json:"attention_bias"`
+	Bias                   *bool           `json:"bias"`
+	MLPBias                bool            `json:"mlp_bias"`
+	HiddenAct              string          `json:"hidden_act"`
+	HeadwiseAttnOutputGate *bool           `json:"headwise_attn_output_gate"`
+	GateAttnActMode        string          `json:"gate_attn_act_mode"`
+	SlidingWindow          *int            `json:"sliding_window"`
+	UseSlidingWindow       *bool           `json:"use_sliding_window"`
+	MaxWindowLayers        *int            `json:"max_window_layers"`
+	LayerTypes             []string        `json:"layer_types"`
+	NoRopeLayers           []int           `json:"no_rope_layers"`
+	NoRopeLayerInterval    *int            `json:"no_rope_layer_interval"`
+	EmbeddingMultiplier    *float64        `json:"embedding_multiplier"`
+	AttentionMultiplier    *float64        `json:"attention_multiplier"`
+	ResidualMultiplier     *float64        `json:"residual_multiplier"`
+	LogitsScaling          *float64        `json:"logits_scaling"`
+
+	// Cohere / Cohere2 fields.
+	LayerNormEps         *float64 `json:"layer_norm_eps"`
+	LogitScale           *float64 `json:"logit_scale"`
+	UseQKNorm            *bool    `json:"use_qk_norm"`
+	SlidingWindowPattern *int     `json:"sliding_window_pattern"`
+
+	// GPT-2 fields.
+	NEmbd                      *int     `json:"n_embd"`
+	NLayer                     *int     `json:"n_layer"`
+	NHead                      *int     `json:"n_head"`
+	NPositions                 *int     `json:"n_positions"`
+	NInner                     *int     `json:"n_inner"`
+	LayerNormEpsilon           *float64 `json:"layer_norm_epsilon"`
+	ActivationFunction         string   `json:"activation_function"`
+	ScaleAttnWeights           *bool    `json:"scale_attn_weights"`
+	ScaleAttnByInverseLayerIdx *bool    `json:"scale_attn_by_inverse_layer_idx"`
+	ReorderAndUpcastAttn       *bool    `json:"reorder_and_upcast_attn"`
+	AddCrossAttention          *bool    `json:"add_cross_attention"`
+
+	// C3 sparse MoE fields.
+	NumExperts                   *int            `json:"num_experts"`
+	NumLocalExperts              *int            `json:"num_local_experts"`
+	NRoutedExperts               *int            `json:"n_routed_experts"`
+	NumExpertsPerTok             *int            `json:"num_experts_per_tok"`
+	MoEIntermediateSize          *int            `json:"moe_intermediate_size"`
+	IntermediateSizeMLP          *int            `json:"intermediate_size_mlp"`
+	NSharedExperts               *int            `json:"n_shared_experts"`
+	SharedExpertIntermediateSize *int            `json:"shared_expert_intermediate_size"`
+	NormTopKProb                 *bool           `json:"norm_topk_prob"`
+	DecoderSparseStep            *int            `json:"decoder_sparse_step"`
+	MLPOnlyLayers                []int           `json:"mlp_only_layers"`
+	FirstKDenseReplace           *int            `json:"first_k_dense_replace"`
+	MoELayers                    []int           `json:"moe_layers"`
+	InterleaveMoELayerStep       *int            `json:"interleave_moe_layer_step"`
+	MLPLayerTypes                []string        `json:"mlp_layer_types"`
+	NGroup                       *int            `json:"n_group"`
+	TopKGroup                    *int            `json:"topk_group"`
+	RoutedScalingFactor          *float64        `json:"routed_scaling_factor"`
+	MoERoutedScalingFactor       *float64        `json:"moe_routed_scaling_factor"`
+	MoEApplyRouterWeightOnInput  *bool           `json:"moe_apply_router_weight_on_input"`
+	MoERouterLogitSoftcapping    *float64        `json:"moe_router_logit_softcapping"`
+	RouterScoreFunction          string          `json:"router_score_function"`
+	RouterExpertBias             *bool           `json:"router_expert_bias"`
+	QKVBias                      *bool           `json:"qkv_bias"`
+	AttentionSink                *bool           `json:"attention_sink"`
+	SoftmaxType                  string          `json:"softmax_type"`
+	NoRopeLayerIndices           []int           `json:"no_rope_layer_indices"`
+	AttentionChunkSize           *int            `json:"attention_chunk_size"`
+	AttnTemperatureTuning        *bool           `json:"attn_temperature_tuning"`
+	FloorScale                   *int            `json:"floor_scale"`
+	AttnScale                    *float64        `json:"attn_scale"`
+	NumAttentionHeadsPerLayer    []int           `json:"num_attention_heads_per_layer"`
+	Gating                       json.RawMessage `json:"gating"`
+	GatingTypes                  []string        `json:"gating_types"`
+	SWAAttentionSinkEnabled      *bool           `json:"swa_attention_sink_enabled"`
+	SWARopeParameters            *rawRopeCfg     `json:"swa_rope_parameters"`
+	NumNextnPredictLayers        *int            `json:"num_nextn_predict_layers"`
+	NumMTPLayers                 *int            `json:"num_mtp_layers"`
+}
+
+// rawRopeCfg is a single rope_scaling / rope_parameters object.
+type rawRopeCfg struct {
+	RopeType                      string    `json:"rope_type"`
+	Type                          string    `json:"type"`
+	RopeTheta                     *float64  `json:"rope_theta"`
+	PartialRotaryFactor           *float64  `json:"partial_rotary_factor"`
+	MRoPESection                  []int     `json:"mrope_section"`
+	MRoPEInterleaved              *bool     `json:"mrope_interleaved"`
+	Factor                        *float64  `json:"factor"`
+	OriginalMaxPositionEmbeddings *int      `json:"original_max_position_embeddings"`
+	BetaFast                      *float64  `json:"beta_fast"`
+	BetaSlow                      *float64  `json:"beta_slow"`
+	AttentionFactor               *float64  `json:"attention_factor"`
+	MScale                        *float64  `json:"mscale"`
+	MScaleAllDim                  *float64  `json:"mscale_all_dim"`
+	Truncate                      *bool     `json:"truncate"`
+	Llama4ScalingBeta             *float64  `json:"llama_4_scaling_beta"`
+	ShortFactor                   []float64 `json:"short_factor"`
+	LongFactor                    []float64 `json:"long_factor"`
+}

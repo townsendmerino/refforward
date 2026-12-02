@@ -12,22 +12,32 @@
 //
 // Supported decoder families are llama, qwen2, qwen3, mistral (full and sliding
 // window), phi3, internlm2, internlm3, dense granite, smollm3, ministral3, olmo3,
-// spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and qwen3_vl, plus cohere,
-// cohere2, and gpt2. Family differences map onto shared, named mechanisms on
-// llamaLayer: fused, grouped, or zero-copy transposed Conv1D views (phi3,
-// internlm2, spark2_5, glm_ocr, gpt2), learned absolute position embeddings
-// (gpt2), per-layer sliding-window causal masks (mistral, ministral3, olmo3,
-// smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2), per-layer RoPE on/off (smollm3
-// and cohere2 global NoPE, gpt2), partial RoPE on a prefix of head_dim (spark2_5,
-// glm_ocr), YaRN inverse frequencies and attention scaling (ministral3, olmo3),
-// GPT-J pairwise RoPE (cohere, cohere2) and three-stream M-RoPE in chunked
-// (qwen2_5_vl), interleaved (qwen3_vl), and pairwise (glm_ocr) layouts, per-head
-// (qwen3, qwen3_vl) and whole-vector (olmo3) QK-RMSNorm, RMSNorm vs LayerNorm
-// with bias (gpt2) or bias-free LayerNorm (cohere, cohere2), post-only (olmo3),
-// 4-norm sandwich (glm_ocr), and parallel attn+MLP (cohere, cohere2) norm
-// placement, head-wise sigmoid attention output gating and exact-erf GeGLU
-// (spark2_5), non-gated tanh-GELU MLP (gpt2), position-dependent query scaling
-// (ministral3), Granite scalar multipliers, and Cohere logit_scale.
+// spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and qwen3_vl, cohere,
+// cohere2, gpt2, plus sparse MoE decoders mixtral, qwen2_moe, qwen3_moe,
+// glm4_moe, flint, llama4 (text), and laguna. Family differences map onto shared,
+// named mechanisms on llamaLayer: fused, grouped, or zero-copy transposed Conv1D
+// views (phi3, internlm2, spark2_5, glm_ocr, gpt2, llama4), learned absolute
+// position embeddings (gpt2), per-layer query head counts (laguna), per-layer
+// sliding-window and chunked causal masks (mistral, ministral3, olmo3, smollm3,
+// qwen3, spark2_5, qwen2_5_vl, cohere2, mixtral, qwen2_moe, qwen3_moe, flint,
+// llama4, laguna), learned per-head attention sinks (flint), per-layer RoPE
+// on/off (smollm3, cohere2, flint, llama4 NoPE; gpt2), partial RoPE on a prefix
+// of head_dim (spark2_5, glm_ocr, glm4_moe, laguna), YaRN inverse frequencies
+// and attention scaling (ministral3, olmo3, laguna), GPT-J/complex pairwise RoPE
+// (cohere, cohere2, llama4) and three-stream M-RoPE in chunked (qwen2_5_vl),
+// interleaved (qwen3_vl), and pairwise (glm_ocr) layouts, per-head (qwen3,
+// qwen3_vl, qwen3_moe, glm4_moe, flint, laguna), whole-vector (olmo3), and
+// post-RoPE parameter-free L2 (llama4) QK-norm, RMSNorm vs LayerNorm with bias
+// (gpt2) or bias-free LayerNorm (cohere, cohere2), post-only (olmo3), 4-norm
+// sandwich (glm_ocr), and parallel attn+MLP (cohere, cohere2) norm placement,
+// per-head sigmoid (spark2_5) and per-head/per-element softplus (laguna)
+// attention output gating, exact-erf GeGLU (spark2_5) and non-gated tanh-GELU
+// MLP (gpt2), sparse MoE FFN with shared routing/dispatch (softmax or sigmoid
+// top-k, optional renormalization, logit softcap, e_score_correction_bias,
+// group-limited top-k, routed scaling factor, input-weighted routing, and
+// ungated or sigmoid-gated shared experts), position-dependent query scaling
+// (ministral3, llama4 NoPE temperature tuning), Granite scalar multipliers, and
+// Cohere logit_scale.
 package forward
 
 import (
@@ -42,35 +52,40 @@ import (
 // settings in the common causal decoder shape. Optional norms and biases are
 // nil when unused. Matrices are views into the checkpoint, never copies.
 type llamaLayer struct {
-	attnPreNorm     []float64 // pre-attention norm weight (NormPre, NormSandwich, NormParallel)
-	attnPreNormBias []float64 // optional pre-attention LayerNorm bias (GPT-2 ln_1)
-	attnPostNorm    []float64 // post-attention RMSNorm before residual add (NormPostOnly, NormSandwich)
-	qWeight         weightMatrix
-	qBias           []float64
-	kWeight         weightMatrix
-	kBias           []float64
-	vWeight         weightMatrix
-	vBias           []float64
-	oWeight         weightMatrix
-	oBias           []float64
-	attnGateWeight  weightMatrix // head-wise sigmoid attention output gate (Spark 2.5 g_proj)
-	hasAttnGate     bool
-	qNorm           []float64 // optional QK-RMSNorm on Q ([head_dim] or [qDim])
-	kNorm           []float64 // optional QK-RMSNorm on K ([head_dim] or [kvDim])
-	mlpPreNorm      []float64 // pre-MLP norm weight (NormPre, NormSandwich)
-	mlpPreNormBias  []float64 // optional pre-MLP LayerNorm bias (GPT-2 ln_2)
-	mlpPostNorm     []float64 // post-MLP RMSNorm before residual add (NormPostOnly, NormSandwich)
-	gateWeight      weightMatrix
-	upWeight        weightMatrix // up_proj for gated MLP, or c_fc for non-gated MLP (GPT-2)
-	upBias          []float64    // optional bias for up/c_fc (GPT-2)
-	downWeight      weightMatrix
-	downBias        []float64 // optional bias for down/c_proj (GPT-2)
+	attnPreNorm        []float64 // pre-attention norm weight (NormPre, NormSandwich, NormParallel)
+	attnPreNormBias    []float64 // optional pre-attention LayerNorm bias (GPT-2 ln_1)
+	attnPostNorm       []float64 // post-attention RMSNorm before residual add (NormPostOnly, NormSandwich)
+	qWeight            weightMatrix
+	qBias              []float64
+	kWeight            weightMatrix
+	kBias              []float64
+	vWeight            weightMatrix
+	vBias              []float64
+	oWeight            weightMatrix
+	oBias              []float64
+	attnGateWeight     weightMatrix       // attention output gate (Spark 2.5 / Laguna g_proj)
+	attnGateAct        config.AttnGateAct // AttnGateNone when unused
+	attnGatePerElement bool               // true for Laguna per-element gating ([qDim, hidden])
+	attnSinks          []float64          // optional per-head learned softmax sink logits (Flint)
+	qNorm              []float64          // optional QK-RMSNorm on Q ([head_dim] or [qDim])
+	kNorm              []float64          // optional QK-RMSNorm on K ([head_dim] or [kvDim])
+	mlpPreNorm         []float64          // pre-MLP norm weight (NormPre, NormSandwich)
+	mlpPreNormBias     []float64          // optional pre-MLP LayerNorm bias (GPT-2 ln_2)
+	mlpPostNorm        []float64          // post-MLP RMSNorm before residual add (NormPostOnly, NormSandwich)
+	gateWeight         weightMatrix
+	upWeight           weightMatrix // up_proj for gated MLP, or c_fc for non-gated MLP (GPT-2)
+	upBias             []float64    // optional bias for up/c_fc (GPT-2)
+	downWeight         weightMatrix
+	downBias           []float64        // optional bias for down/c_proj (GPT-2)
+	moe                *decoderMoELayer // non-nil on sparse MoE layers
 
-	slidingWindow  int                // 0 means full causal attention (0..pos)
-	useRoPE        bool               // false skips RoPE on this layer (SmolLM3/Cohere2 NoPE, GPT-2)
+	numHeads       int                // per-layer query head count (Laguna supports varying head counts)
+	slidingWindow  int                // 0 means no sliding-window restriction
+	chunkSize      int                // 0 means no chunked-attention restriction (Llama 4)
+	useRoPE        bool               // false skips RoPE on this layer (SmolLM3/Cohere2/Flint/Llama 4 NoPE, GPT-2)
 	invFreq        []float64          // per-layer RoPE inverse frequencies (len = rotaryDim/2)
 	ropeAttnFactor float64            // cos/sin multiplier (1.0 except YaRN)
-	mropeLayout    config.MRoPELayout // 1D NeoX, 1D/3-stream pairwise (GPT-J/GLM-OCR), or chunked/interleaved M-RoPE
+	mropeLayout    config.MRoPELayout // 1D NeoX, 1D/3-stream pairwise (GPT-J/GLM-OCR/Llama 4), or chunked/interleaved M-RoPE
 	mropeStreams   []int              // per-pair position stream (0=T, 1=H, 2=W); nil for 1D RoPE
 }
 
@@ -317,7 +332,7 @@ func (m *Model) normIf(x [][]float64, w, b []float64) [][]float64 {
 func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int) [][]float64 {
 	seqLen := len(h)
 	hSize := m.cfg.HiddenSize
-	nHeads := m.cfg.NumAttentionHeads
+	nHeads := layer.numHeads
 	nKV := m.cfg.NumKeyValueHeads
 	headDim := m.cfg.HeadDim
 	qDim := nHeads * headDim
@@ -336,13 +351,19 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int) 
 			applyRoPE(qs[pos], nHeads, headDim, positions[pos], layer.invFreq, layer.ropeAttnFactor, layer.mropeLayout, layer.mropeStreams)
 			applyRoPE(ks[pos], nKV, headDim, positions[pos], layer.invFreq, layer.ropeAttnFactor, layer.mropeLayout, layer.mropeStreams)
 		}
+		if m.cfg.QKNorm == config.QKNormL2 {
+			applyL2QKNorm(qs, nHeads, headDim, m.cfg.RMSNormEps)
+			applyL2QKNorm(ks, nKV, headDim, m.cfg.RMSNormEps)
+		}
+	} else if m.cfg.AttnTempTuning {
+		scaleNoPEQueries(qs, m.cfg.AttnTempFloorScale, m.cfg.AttnTempScale)
 	}
 	scaleQueriesByPosition(qs, m.cfg.AttnQueryBeta, m.cfg.AttnQueryOrigPos)
 
 	attnOuts := make([][]float64, seqLen)
 	for pos := range seqLen {
 		attnOut := make([]float64, qDim)
-		start := causalWindowStart(pos, layer.slidingWindow)
+		start := attnWindowStart(pos, layer.slidingWindow, layer.chunkSize)
 		nKeys := pos - start + 1
 		scores := make([]float64, nKeys)
 		for hd := range nHeads {
@@ -353,7 +374,11 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int) 
 				kHead := ks[t][kvHead*headDim : (kvHead+1)*headDim]
 				scores[k] = dot(qHead, kHead) * m.cfg.AttentionScale
 			}
-			softmaxInPlace(scores)
+			if layer.attnSinks != nil {
+				softmaxWithSinkInPlace(scores, layer.attnSinks[hd])
+			} else {
+				softmaxInPlace(scores)
+			}
 			outHead := attnOut[hd*headDim : (hd+1)*headDim]
 			for k := range nKeys {
 				w := scores[k]
@@ -366,16 +391,19 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int) 
 		}
 		attnOuts[pos] = attnOut
 	}
-	if layer.hasAttnGate {
-		applyHeadwiseOutputGate(attnOuts, h, layer.attnGateWeight, nHeads, headDim, hSize)
+	if layer.attnGateAct != config.AttnGateNone {
+		applyAttnOutputGate(attnOuts, h, layer.attnGateWeight, layer.attnGateAct, layer.attnGatePerElement, nHeads, headDim, hSize)
 	}
 	return linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, qDim)
 }
 
-// mlp is the feed-forward block: either a non-gated dense MLP
-// down(act(up(h))) with optional biases (GPT-2) or a gated GLU MLP
+// mlp is the feed-forward block: sparse MoE when layer.moe is set, a non-gated
+// dense MLP down(act(up(h))) with optional biases (GPT-2), or a gated GLU MLP
 // down(act(gate(h)) * up(h)) (SwiGLU for most families, exact-erf GeGLU for Spark 2.5).
 func (m *Model) mlp(layer *llamaLayer, h [][]float64) [][]float64 {
+	if layer.moe != nil {
+		return m.moeMLP(layer.moe, h)
+	}
 	inter := m.cfg.IntermediateSize
 	if m.cfg.NonGatedMLP {
 		mids := linearBatch(h, layer.upWeight, layer.upBias, inter, m.cfg.HiddenSize)
@@ -386,17 +414,7 @@ func (m *Model) mlp(layer *llamaLayer, h [][]float64) [][]float64 {
 		}
 		return linearBatch(mids, layer.downWeight, layer.downBias, m.cfg.HiddenSize, inter)
 	}
-	gates := linearBatch(h, layer.gateWeight, nil, inter, m.cfg.HiddenSize)
-	ups := linearBatch(h, layer.upWeight, nil, inter, m.cfg.HiddenSize)
-	mids := make([][]float64, len(h))
-	for pos := range h {
-		mid := make([]float64, inter)
-		for i := range inter {
-			mid[i] = applyAct(gates[pos][i], m.cfg.HiddenAct) * ups[pos][i]
-		}
-		mids[pos] = mid
-	}
-	return linearBatch(mids, layer.downWeight, nil, m.cfg.HiddenSize, inter)
+	return evalGatedMLP(h, layer.gateWeight, layer.upWeight, layer.downWeight, m.cfg.HiddenSize, inter, m.cfg.HiddenAct)
 }
 
 // addScaled adds s*delta to x in place at every position: a residual connection.

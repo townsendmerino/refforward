@@ -10,7 +10,7 @@ import (
 
 func defaultRMSNormEps(modelType string) float64 {
 	switch modelType {
-	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl":
+	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "llama4":
 		return 1e-5
 	default:
 		return 1e-6
@@ -21,9 +21,9 @@ func defaultRopeTheta(modelType string) float64 {
 	switch modelType {
 	case "smollm3":
 		return 2000000.0
-	case "ministral3", "qwen2_5_vl":
+	case "ministral3", "qwen2_5_vl", "mixtral":
 		return 1000000.0
-	case "olmo3", "qwen3_vl", "cohere":
+	case "olmo3", "qwen3_vl", "cohere", "llama4":
 		return 500000.0
 	default:
 		return 10000.0
@@ -54,24 +54,40 @@ func resolveHiddenAct(raw *rawLlamaConfig) (Activation, error) {
 	}
 }
 
-// resolveAttnOutputGate validates Spark 2.5's head-wise sigmoid attention output
-// gate (g_proj), rejecting gate fields on other families and unsupported gate
-// activation modes by name.
-func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, error) {
-	if raw.ModelType != "spark2_5" {
+// resolveAttnOutputGate validates attention output gating (Spark 2.5's
+// head-wise sigmoid g_proj and Laguna's per-head/per-element softplus g_proj),
+// rejecting gate fields on other families and unsupported gate modes by name.
+func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
+	if raw.ModelType == "laguna" {
 		if raw.HeadwiseAttnOutputGate != nil && *raw.HeadwiseAttnOutputGate {
-			return false, fmt.Errorf("headwise_attn_output_gate=true is only implemented for spark2_5, not %q", raw.ModelType)
+			return false, AttnGateNone, fmt.Errorf("headwise_attn_output_gate=true is only implemented for spark2_5, not %q", raw.ModelType)
 		}
 		if raw.GateAttnActMode != "" {
-			return false, fmt.Errorf("gate_attn_act_mode=%q is only implemented for spark2_5, not %q", raw.GateAttnActMode, raw.ModelType)
+			return false, AttnGateNone, fmt.Errorf("gate_attn_act_mode=%q is only implemented for spark2_5, not %q", raw.GateAttnActMode, raw.ModelType)
 		}
-		return false, nil
+		act, err := resolveLagunaGating(raw)
+		if err != nil {
+			return false, AttnGateNone, err
+		}
+		return act != AttnGateNone, act, nil
+	}
+	if raw.ModelType != "spark2_5" {
+		if raw.HeadwiseAttnOutputGate != nil && *raw.HeadwiseAttnOutputGate {
+			return false, AttnGateNone, fmt.Errorf("headwise_attn_output_gate=true is only implemented for spark2_5, not %q", raw.ModelType)
+		}
+		if raw.GateAttnActMode != "" {
+			return false, AttnGateNone, fmt.Errorf("gate_attn_act_mode=%q is only implemented for spark2_5, not %q", raw.GateAttnActMode, raw.ModelType)
+		}
+		return false, AttnGateNone, nil
 	}
 	gated := raw.HeadwiseAttnOutputGate != nil && *raw.HeadwiseAttnOutputGate
 	if gated && raw.GateAttnActMode != "" && raw.GateAttnActMode != "sigmoid" {
-		return false, fmt.Errorf("gate_attn_act_mode=%q is not implemented (only sigmoid)", raw.GateAttnActMode)
+		return false, AttnGateNone, fmt.Errorf("gate_attn_act_mode=%q is not implemented (only sigmoid)", raw.GateAttnActMode)
 	}
-	return gated, nil
+	if !gated {
+		return false, AttnGateNone, nil
+	}
+	return true, AttnGateSigmoid, nil
 }
 
 // resolveGraniteScalars returns granite's four multipliers, defaulting each to 1.0 as

@@ -40,7 +40,7 @@ func parseRopeParameters(modelType string, rawJSON json.RawMessage) (flat *rawRo
 		return &rc, nil, nil, nil
 	}
 
-	if modelType != "olmo3" && modelType != "spark2_5" {
+	if modelType != "olmo3" && modelType != "spark2_5" && modelType != "laguna" {
 		return nil, nil, nil, fmt.Errorf("per-layer-type rope_parameters is not implemented for %q", modelType)
 	}
 
@@ -63,6 +63,12 @@ func parseRopeParameters(modelType string, rawJSON json.RawMessage) (flat *rawRo
 				return nil, nil, nil, fmt.Errorf("parse rope_parameters.truncate: %w", err)
 			}
 			topTruncate = &b
+		case "rope_theta", "rope_type":
+			// Laguna checkpoints saved by HF transformers 5.x serialize default
+			// flat rope_theta/rope_type alongside per-layer-type dicts.
+			if modelType != "laguna" {
+				return nil, nil, nil, fmt.Errorf("rope_parameters key %q is not implemented", k)
+			}
 		default:
 			return nil, nil, nil, fmt.Errorf("rope_parameters key %q is not implemented", k)
 		}
@@ -72,7 +78,7 @@ func parseRopeParameters(modelType string, rawJSON json.RawMessage) (flat *rawRo
 
 // resolvePerLayerRoPE resolves separate RoPE configurations for full_attention
 // and sliding_attention layers on families that carry per-layer-type
-// rope_parameters (olmo3, spark2_5).
+// rope_parameters (olmo3, spark2_5, laguna).
 func resolvePerLayerRoPE(raw *rawLlamaConfig, flat *rawRopeCfg, byLayer map[string]*rawRopeCfg, topTruncate *bool, headDim int) (map[string]RoPE, error) {
 	if (flat != nil || byLayer != nil) && raw.RopeScaling != nil {
 		return nil, fmt.Errorf("%s config sets both rope_parameters and rope_scaling", raw.ModelType)
@@ -84,13 +90,27 @@ func resolvePerLayerRoPE(raw *rawLlamaConfig, flat *rawRopeCfg, byLayer map[stri
 			fullRaw = raw.RopeScaling
 		} else if flat != nil {
 			fullRaw = flat
+		} else if raw.ModelType == "laguna" {
+			theta := 500000.0
+			partial := 0.5
+			fullRaw = &rawRopeCfg{RopeType: "default", RopeTheta: &theta, PartialRotaryFactor: &partial}
 		}
 	}
-	if slidingRaw == nil && raw.ModelType == "spark2_5" {
-		if raw.RopeScaling != nil {
-			slidingRaw = raw.RopeScaling
-		} else if flat != nil {
-			slidingRaw = flat
+	if slidingRaw == nil {
+		if raw.ModelType == "spark2_5" {
+			if raw.RopeScaling != nil {
+				slidingRaw = raw.RopeScaling
+			} else if flat != nil {
+				slidingRaw = flat
+			}
+		} else if raw.ModelType == "laguna" {
+			if raw.SWARopeParameters != nil {
+				slidingRaw = raw.SWARopeParameters
+			} else {
+				theta := 10000.0
+				partial := 1.0
+				slidingRaw = &rawRopeCfg{RopeType: "default", RopeTheta: &theta, PartialRotaryFactor: &partial}
+			}
 		}
 	}
 
@@ -300,10 +320,19 @@ func resolveRotaryDim(modelType, primaryField string, primary, legacy *rawRopeCf
 			return 0, err
 		}
 	}
-	if !has || factor == 1.0 {
+	if !has {
+		if modelType == "glm4_moe" {
+			// Glm4MoeConfig.__post_init__ defaults partial_rotary_factor to 0.5.
+			factor = 0.5
+			has = true
+		} else {
+			return headDim, nil
+		}
+	}
+	if factor == 1.0 {
 		return headDim, nil
 	}
-	if modelType != "spark2_5" && modelType != "glm_ocr" {
+	if modelType != "spark2_5" && modelType != "glm_ocr" && modelType != "glm4_moe" && modelType != "laguna" {
 		return 0, fmt.Errorf("partial_rotary_factor=%g is not implemented for %q", factor, modelType)
 	}
 	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 || factor > 1.0 {

@@ -7,7 +7,6 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -84,11 +83,15 @@ type QKNormKind int
 const (
 	// QKNormNone disables QK-RMSNorm.
 	QKNormNone QKNormKind = iota
-	// QKNormPerHead normalizes each head independently with a [head_dim] weight (Qwen3, Qwen3-VL).
+	// QKNormPerHead normalizes each head independently with a [head_dim] weight
+	// before RoPE (Qwen3, Qwen3-VL, Qwen3-MoE, GLM-4-MoE, Flint, Laguna).
 	QKNormPerHead
 	// QKNormWhole normalizes the entire projected Q/K vector across all heads with
-	// a [num_heads*head_dim] / [num_kv_heads*head_dim] weight (Olmo 3).
+	// a [num_heads*head_dim] / [num_kv_heads*head_dim] weight before RoPE (Olmo 3).
 	QKNormWhole
+	// QKNormL2 applies parameter-free per-head L2/RMS normalization after RoPE on
+	// rotary layers (Llama 4).
+	QKNormL2
 )
 
 // RoPE holds the resolved rotary position embedding settings for a layer.
@@ -112,21 +115,30 @@ type RoPE struct {
 	Truncate        bool    // floor/ceil YaRN correction bounds (HF default true)
 }
 
-// LayerConfig holds the per-layer attention and RoPE settings resolved from config.json.
+// LayerConfig holds the per-layer attention, RoPE, and MoE settings resolved from config.json.
 type LayerConfig struct {
+	// NumAttentionHeads is this layer's query head count (equals Llama.NumAttentionHeads
+	// except on Laguna models using num_attention_heads_per_layer).
+	NumAttentionHeads int
 	// SlidingWindow restricts attention at position pos to max(0, pos-SlidingWindow+1)..pos.
-	// Zero means full causal attention (0..pos).
+	// Zero means no sliding-window restriction.
 	SlidingWindow int
-	// UseRoPE reports whether RoPE is applied on this layer (false on SmolLM3 NoPE layers).
+	// ChunkSize restricts attention at position pos to (pos/ChunkSize)*ChunkSize..pos
+	// (Llama 4 chunked_attention). Zero means no chunking.
+	ChunkSize int
+	// UseRoPE reports whether RoPE is applied on this layer.
 	UseRoPE bool
 	// RoPE is the rotary configuration used when UseRoPE is true.
 	RoPE RoPE
+	// IsMoE reports whether this layer uses a sparse MoE FFN instead of a dense MLP.
+	IsMoE bool
 }
 
 // Llama holds the resolved hyperparameters for a causal decoder (llama, qwen2,
 // qwen3, mistral, phi3, internlm2, internlm3, dense granite, smollm3,
 // ministral3, olmo3, spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and
-// qwen3_vl, plus cohere, cohere2, and gpt2).
+// qwen3_vl, cohere, cohere2, gpt2, plus sparse MoE decoders mixtral, qwen2_moe,
+// qwen3_moe, glm4_moe, flint, llama4, and laguna).
 type Llama struct {
 	ModelType             string
 	VocabSize             int
@@ -145,9 +157,11 @@ type Llama struct {
 	TieWordEmbeddings     bool
 	AttentionBias         bool
 	HiddenAct             Activation
-	AttnOutputGate        bool // head-wise sigmoid attention output gate (Spark 2.5 g_proj)
-	LearnedPosEmbed       bool // learned absolute position embeddings added to token embeddings (GPT-2 wpe)
-	NonGatedMLP           bool // 2-matrix dense MLP down(act(up(x))) instead of gated GLU (GPT-2)
+	AttnOutputGate        bool        // attention output gate (Spark 2.5 sigmoid, Laguna softplus)
+	AttnGateAct           AttnGateAct // activation for g_proj (AttnGateNone when AttnOutputGate is false)
+	AttentionSinks        bool        // per-head learned softmax sink logits (Flint)
+	LearnedPosEmbed       bool        // learned absolute position embeddings added to token embeddings (GPT-2 wpe)
+	NonGatedMLP           bool        // 2-matrix dense MLP down(act(up(x))) instead of gated GLU (GPT-2)
 
 	// The forward applies these scalars uniformly. Non-granite families get 1.0
 	// (and 1/sqrt(HeadDim) attention scale); non-cohere families get LogitScale 1.0.
@@ -157,87 +171,15 @@ type Llama struct {
 	LogitsScaling       float64 // divides the final logits (Granite)
 	LogitScale          float64 // multiplies the final logits (Cohere, Cohere2)
 
-	NormPlacement    NormPlacement
-	QKNorm           QKNormKind
-	AttnQueryBeta    float64 // Ministral 3 llama_4_scaling_beta (0 when unused)
-	AttnQueryOrigPos int     // Ministral 3 original_max_position_embeddings for query scale
-	Layers           []LayerConfig
-}
-
-// rawLlamaConfig mirrors config.json. Pointer fields distinguish "absent" from a zero
-// value where the HF default differs from Go's zero.
-type rawLlamaConfig struct {
-	ModelType              string          `json:"model_type"`
-	VocabSize              int             `json:"vocab_size"`
-	HiddenSize             int             `json:"hidden_size"`
-	NumHiddenLayers        int             `json:"num_hidden_layers"`
-	NumAttentionHeads      int             `json:"num_attention_heads"`
-	NumKeyValueHeads       int             `json:"num_key_value_heads"`
-	HeadDim                int             `json:"head_dim"`
-	IntermediateSize       int             `json:"intermediate_size"`
-	MaxPositionEmbeddings  int             `json:"max_position_embeddings"`
-	RMSNormEps             *float64        `json:"rms_norm_eps"`
-	RopeTheta              *float64        `json:"rope_theta"`
-	RopeScaling            *rawRopeCfg     `json:"rope_scaling"`
-	RopeParameters         json.RawMessage `json:"rope_parameters"`
-	PartialRotaryFactor    *float64        `json:"partial_rotary_factor"`
-	TieWordEmbeddings      *bool           `json:"tie_word_embeddings"`
-	AttentionBias          *bool           `json:"attention_bias"`
-	Bias                   *bool           `json:"bias"`
-	MLPBias                bool            `json:"mlp_bias"`
-	HiddenAct              string          `json:"hidden_act"`
-	HeadwiseAttnOutputGate *bool           `json:"headwise_attn_output_gate"`
-	GateAttnActMode        string          `json:"gate_attn_act_mode"`
-	SlidingWindow          *int            `json:"sliding_window"`
-	UseSlidingWindow       *bool           `json:"use_sliding_window"`
-	MaxWindowLayers        *int            `json:"max_window_layers"`
-	LayerTypes             []string        `json:"layer_types"`
-	NoRopeLayers           []int           `json:"no_rope_layers"`
-	NoRopeLayerInterval    *int            `json:"no_rope_layer_interval"`
-	EmbeddingMultiplier    *float64        `json:"embedding_multiplier"`
-	AttentionMultiplier    *float64        `json:"attention_multiplier"`
-	ResidualMultiplier     *float64        `json:"residual_multiplier"`
-	LogitsScaling          *float64        `json:"logits_scaling"`
-
-	// Cohere / Cohere2 fields.
-	LayerNormEps         *float64 `json:"layer_norm_eps"`
-	LogitScale           *float64 `json:"logit_scale"`
-	UseQKNorm            *bool    `json:"use_qk_norm"`
-	SlidingWindowPattern *int     `json:"sliding_window_pattern"`
-
-	// GPT-2 fields.
-	NEmbd                      *int     `json:"n_embd"`
-	NLayer                     *int     `json:"n_layer"`
-	NHead                      *int     `json:"n_head"`
-	NPositions                 *int     `json:"n_positions"`
-	NInner                     *int     `json:"n_inner"`
-	LayerNormEpsilon           *float64 `json:"layer_norm_epsilon"`
-	ActivationFunction         string   `json:"activation_function"`
-	ScaleAttnWeights           *bool    `json:"scale_attn_weights"`
-	ScaleAttnByInverseLayerIdx *bool    `json:"scale_attn_by_inverse_layer_idx"`
-	ReorderAndUpcastAttn       *bool    `json:"reorder_and_upcast_attn"`
-	AddCrossAttention          *bool    `json:"add_cross_attention"`
-}
-
-// rawRopeCfg is a single rope_scaling / rope_parameters object.
-type rawRopeCfg struct {
-	RopeType                      string    `json:"rope_type"`
-	Type                          string    `json:"type"`
-	RopeTheta                     *float64  `json:"rope_theta"`
-	PartialRotaryFactor           *float64  `json:"partial_rotary_factor"`
-	MRoPESection                  []int     `json:"mrope_section"`
-	MRoPEInterleaved              *bool     `json:"mrope_interleaved"`
-	Factor                        *float64  `json:"factor"`
-	OriginalMaxPositionEmbeddings *int      `json:"original_max_position_embeddings"`
-	BetaFast                      *float64  `json:"beta_fast"`
-	BetaSlow                      *float64  `json:"beta_slow"`
-	AttentionFactor               *float64  `json:"attention_factor"`
-	MScale                        *float64  `json:"mscale"`
-	MScaleAllDim                  *float64  `json:"mscale_all_dim"`
-	Truncate                      *bool     `json:"truncate"`
-	Llama4ScalingBeta             *float64  `json:"llama_4_scaling_beta"`
-	ShortFactor                   []float64 `json:"short_factor"`
-	LongFactor                    []float64 `json:"long_factor"`
+	NormPlacement      NormPlacement
+	QKNorm             QKNormKind
+	AttnQueryBeta      float64 // Ministral 3 llama_4_scaling_beta (0 when unused)
+	AttnQueryOrigPos   int     // Ministral 3 original_max_position_embeddings for query scale
+	AttnTempTuning     bool    // Llama 4 NoPE query temperature tuning
+	AttnTempFloorScale int     // Llama 4 floor_scale
+	AttnTempScale      float64 // Llama 4 attn_scale
+	MoE                MoEConfig
+	Layers             []LayerConfig
 }
 
 // LoadFile reads and parses a Hugging Face config.json from disk.
@@ -264,9 +206,10 @@ func Parse(data []byte) (Llama, error) {
 	case "llama", "qwen2", "qwen3", "mistral", "phi3", "internlm2", "internlm3",
 		"granite", "smollm3", "ministral3", "olmo3",
 		"spark2_5", "glm_ocr", "qwen2_5_vl", "qwen3_vl",
-		"cohere", "cohere2", "gpt2":
+		"cohere", "cohere2", "gpt2",
+		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna)", raw.ModelType)
 	}
 
 	logitScale, err := resolveC5Fields(&raw)
@@ -277,7 +220,7 @@ func Parse(data []byte) (Llama, error) {
 	if err != nil {
 		return Llama{}, err
 	}
-	attnOutputGate, err := resolveAttnOutputGate(&raw)
+	attnOutputGate, attnGateAct, err := resolveAttnOutputGate(&raw)
 	if err != nil {
 		return Llama{}, err
 	}
@@ -311,6 +254,10 @@ func Parse(data []byte) (Llama, error) {
 	if kvHeads < 0 || raw.NumAttentionHeads%kvHeads != 0 {
 		return Llama{}, fmt.Errorf("num_attention_heads (%d) must be a positive multiple of num_key_value_heads (%d)", raw.NumAttentionHeads, kvHeads)
 	}
+	layerHeads, err := resolveLayerHeads(&raw, kvHeads)
+	if err != nil {
+		return Llama{}, err
+	}
 
 	headDim := raw.HeadDim
 	if headDim == 0 {
@@ -334,13 +281,25 @@ func Parse(data []byte) (Llama, error) {
 		lnEps = normEps
 	}
 
-	// Hugging Face defaults: qwen2, qwen2_5_vl, and gpt2 carry attention biases;
+	// Hugging Face defaults: qwen2, qwen2_5_vl, qwen2_moe, and gpt2 carry attention biases;
 	// the other families default to false.
-	attnBias := raw.ModelType == "qwen2" || raw.ModelType == "qwen2_5_vl" || raw.ModelType == "gpt2"
-	if raw.AttentionBias != nil {
-		attnBias = *raw.AttentionBias
+	attnBias := raw.ModelType == "qwen2" || raw.ModelType == "qwen2_5_vl" || raw.ModelType == "qwen2_moe" || raw.ModelType == "gpt2"
+	if raw.ModelType == "qwen2_moe" {
+		if raw.QKVBias != nil {
+			attnBias = *raw.QKVBias
+		}
+		if raw.AttentionBias != nil && *raw.AttentionBias != attnBias {
+			return Llama{}, fmt.Errorf("conflicting attention_bias (%v) and qkv_bias (%v) for qwen2_moe", *raw.AttentionBias, attnBias)
+		}
+	} else {
+		if raw.ModelType == "laguna" && raw.QKVBias != nil && *raw.QKVBias {
+			return Llama{}, fmt.Errorf("qkv_bias=true is not implemented for laguna")
+		}
+		if raw.AttentionBias != nil {
+			attnBias = *raw.AttentionBias
+		}
 	}
-	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr") {
+	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr" || raw.ModelType == "mixtral") {
 		return Llama{}, fmt.Errorf("attention_bias=true is not implemented for %s", raw.ModelType)
 	}
 	if !attnBias && (raw.ModelType == "qwen2_5_vl" || raw.ModelType == "gpt2") {
@@ -362,7 +321,24 @@ func Parse(data []byte) (Llama, error) {
 		attnScale = 1.0 / math.Sqrt(float64(headDim))
 	}
 
-	layers, summaryRoPE, queryBeta, queryOrigPos, err := resolveLayers(&raw, headDim)
+	moeCfg, isMoE, err := resolveMoEConfig(&raw)
+	if err != nil {
+		return Llama{}, err
+	}
+	denseInter := raw.IntermediateSize
+	if raw.ModelType == "llama4" {
+		denseInter = optInt(raw.IntermediateSizeMLP, 16384)
+		if denseInter <= 0 {
+			return Llama{}, fmt.Errorf("intermediate_size_mlp must be positive, got %d", denseInter)
+		}
+	}
+
+	layers, summaryRoPE, queryBeta, queryOrigPos, err := resolveLayers(&raw, headDim, layerHeads, isMoE)
+	if err != nil {
+		return Llama{}, err
+	}
+
+	tempTuning, tempFloor, tempScale, err := resolveLlama4TempTuning(&raw)
 	if err != nil {
 		return Llama{}, err
 	}
@@ -378,10 +354,18 @@ func Parse(data []byte) (Llama, error) {
 	}
 	qkNorm := QKNormNone
 	switch raw.ModelType {
-	case "qwen3", "qwen3_vl":
+	case "qwen3", "qwen3_vl", "qwen3_moe", "flint", "laguna":
 		qkNorm = QKNormPerHead
 	case "olmo3":
 		qkNorm = QKNormWhole
+	case "glm4_moe":
+		if raw.UseQKNorm != nil && *raw.UseQKNorm {
+			qkNorm = QKNormPerHead
+		}
+	case "llama4":
+		if raw.UseQKNorm == nil || *raw.UseQKNorm {
+			qkNorm = QKNormL2
+		}
 	}
 
 	return Llama{
@@ -392,7 +376,7 @@ func Parse(data []byte) (Llama, error) {
 		NumAttentionHeads:     raw.NumAttentionHeads,
 		NumKeyValueHeads:      kvHeads,
 		HeadDim:               headDim,
-		IntermediateSize:      raw.IntermediateSize,
+		IntermediateSize:      denseInter,
 		MaxPositionEmbeddings: raw.MaxPositionEmbeddings,
 		NormKind:              normKind,
 		RMSNormEps:            rmsEps,
@@ -403,6 +387,8 @@ func Parse(data []byte) (Llama, error) {
 		AttentionBias:         attnBias,
 		HiddenAct:             hiddenAct,
 		AttnOutputGate:        attnOutputGate,
+		AttnGateAct:           attnGateAct,
+		AttentionSinks:        raw.ModelType == "flint",
 		LearnedPosEmbed:       raw.ModelType == "gpt2",
 		NonGatedMLP:           raw.ModelType == "gpt2",
 		EmbeddingMultiplier:   embMul,
@@ -414,6 +400,10 @@ func Parse(data []byte) (Llama, error) {
 		QKNorm:                qkNorm,
 		AttnQueryBeta:         queryBeta,
 		AttnQueryOrigPos:      queryOrigPos,
+		AttnTempTuning:        tempTuning,
+		AttnTempFloorScale:    tempFloor,
+		AttnTempScale:         tempScale,
+		MoE:                   moeCfg,
 		Layers:                layers,
 	}, nil
 }

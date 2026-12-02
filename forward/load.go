@@ -64,6 +64,12 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 	layers := make([]llamaLayer, cfg.NumHiddenLayers)
 	for i := range cfg.NumHiddenLayers {
 		pfx := fmt.Sprintf("%slayers.%d.", basePfx, i)
+		lc := cfg.Layers[i]
+		nHeads := lc.NumAttentionHeads
+		if nHeads == 0 {
+			nHeads = cfg.NumAttentionHeads
+		}
+		layers[i].numHeads = nHeads
 		switch cfg.ModelType {
 		case "phi3":
 			err = loadPhi3Layer(cfg, store, pfx, &layers[i])
@@ -74,13 +80,13 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		case "gpt2":
 			err = loadGPT2Layer(cfg, store, fmt.Sprintf("%sh.%d.", basePfx, i), &layers[i])
 		default:
-			err = loadStandardLayer(cfg, store, pfx, &layers[i])
+			err = loadStandardLayer(cfg, lc, store, pfx, &layers[i])
 		}
 		if err != nil {
 			return nil, err
 		}
-		lc := cfg.Layers[i]
 		layers[i].slidingWindow = lc.SlidingWindow
+		layers[i].chunkSize = lc.ChunkSize
 		layers[i].useRoPE = lc.UseRoPE
 		if lc.UseRoPE {
 			rotaryDim := lc.RoPE.RotaryDim
@@ -153,6 +159,11 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 			return "model.language_model.", "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight"
 		}
 		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
+	case "llama4":
+		if store.Has("language_model.model.embed_tokens.weight") {
+			return "language_model.model.", "language_model.model.embed_tokens.weight", "language_model.model.norm.weight", "language_model.lm_head.weight"
+		}
+		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
 	default:
 		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
 	}
@@ -160,10 +171,13 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 
 // loadStandardLayer reads a layer stored with Llama's separate Q/K/V/O
 // projection names, plus family-specific norm placement (NormPre, NormPostOnly,
-// or NormSandwich), optional QK-norm weights (QKNormPerHead on qwen3/qwen3_vl,
-// QKNormWhole on olmo3), and either separate gate/up or fused gate_up (glm_ocr).
-func loadStandardLayer(cfg config.Llama, store *safetensors.Store, pfx string, l *llamaLayer) error {
-	qDim := cfg.NumAttentionHeads * cfg.HeadDim
+// or NormSandwich), optional QK-norm weights (QKNormPerHead, QKNormWhole),
+// optional learned attention sinks (Flint), optional attention output gate
+// (Laguna), and either dense MLP (separate gate/up, fused gate_up, or Llama 4
+// feed_forward) or sparse MoE FFN.
+func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetensors.Store, pfx string, l *llamaLayer) error {
+	nHeads := l.numHeads
+	qDim := nHeads * cfg.HeadDim
 	kvDim := cfg.NumKeyValueHeads * cfg.HeadDim
 	var err error
 
@@ -262,21 +276,70 @@ func loadStandardLayer(cfg config.Llama, store *safetensors.Store, pfx string, l
 		}
 	}
 
+	if cfg.AttentionSinks {
+		sinkName := pfx + "self_attn.softmax_offset"
+		if !store.Has(sinkName) && store.Has(pfx+"self_attn.sinks") {
+			sinkName = pfx + "self_attn.sinks"
+		}
+		if l.attnSinks, err = readTensor(store, sinkName, nHeads); err != nil {
+			return err
+		}
+	}
+
+	if cfg.AttnOutputGate && cfg.ModelType == "laguna" {
+		gName := pfx + "self_attn.g_proj.weight"
+		meta, ok := store.Meta(gName)
+		if !ok {
+			return fmt.Errorf("tensor %q not found", gName)
+		}
+		switch {
+		case slices.Equal(meta.Shape, []int{nHeads, cfg.HiddenSize}):
+			gv, err := viewTensor(store, gName, nHeads, cfg.HiddenSize)
+			if err != nil {
+				return err
+			}
+			l.attnGateWeight = contigMatrix(gv)
+			l.attnGateAct = cfg.AttnGateAct
+			l.attnGatePerElement = false
+		case slices.Equal(meta.Shape, []int{qDim, cfg.HiddenSize}):
+			gv, err := viewTensor(store, gName, qDim, cfg.HiddenSize)
+			if err != nil {
+				return err
+			}
+			l.attnGateWeight = contigMatrix(gv)
+			l.attnGateAct = cfg.AttnGateAct
+			l.attnGatePerElement = true
+		default:
+			return fmt.Errorf("tensor %q: shape %v != expected [%d %d] (per-head) or [%d %d] (per-element)", gName, meta.Shape, nHeads, cfg.HiddenSize, qDim, cfg.HiddenSize)
+		}
+	}
+
+	if lc.IsMoE {
+		if l.moe, err = loadDecoderMoELayer(cfg, store, pfx); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	mlpPfx := pfx + "mlp."
+	if cfg.ModelType == "llama4" {
+		mlpPfx = pfx + "feed_forward."
+	}
 	if cfg.ModelType == "glm_ocr" {
-		if err := loadFusedGateUp(cfg, store, pfx+"mlp.gate_up_proj.weight", l); err != nil {
+		if err := loadFusedGateUp(cfg, store, mlpPfx+"gate_up_proj.weight", l); err != nil {
 			return err
 		}
 	} else {
-		if v, err = viewTensor(store, pfx+"mlp.gate_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
+		if v, err = viewTensor(store, mlpPfx+"gate_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
 			return err
 		}
 		l.gateWeight = contigMatrix(v)
-		if v, err = viewTensor(store, pfx+"mlp.up_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
+		if v, err = viewTensor(store, mlpPfx+"up_proj.weight", cfg.IntermediateSize, cfg.HiddenSize); err != nil {
 			return err
 		}
 		l.upWeight = contigMatrix(v)
 	}
-	if v, err = viewTensor(store, pfx+"mlp.down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize); err != nil {
+	if v, err = viewTensor(store, mlpPfx+"down_proj.weight", cfg.HiddenSize, cfg.IntermediateSize); err != nil {
 		return err
 	}
 	l.downWeight = contigMatrix(v)

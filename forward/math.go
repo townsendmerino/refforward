@@ -221,61 +221,6 @@ func linearBatchParallel(xs [][]float64, w weightMatrix, bias []float64, outDim,
 	return ys
 }
 
-// applyQKNorm applies RMSNorm to projected Q or K vectors before RoPE:
-//   - QKNormPerHead (Qwen3): each head of width headDim is normalized
-//     independently using the shared [headDim] weight w.
-//   - QKNormWhole (Olmo 3): the entire projected vector across all heads is
-//     normalized once using the [nHeads*headDim] weight w.
-//   - QKNormNone: leaves vecs unchanged.
-func applyQKNorm(vecs [][]float64, w []float64, kind config.QKNormKind, nHeads, headDim int, eps float64) {
-	switch kind {
-	case config.QKNormNone:
-		return
-	case config.QKNormPerHead:
-		for pos := range vecs {
-			for h := range nHeads {
-				lo := h * headDim
-				copy(vecs[pos][lo:lo+headDim], rmsNorm(vecs[pos][lo:lo+headDim], w, eps))
-			}
-		}
-	case config.QKNormWhole:
-		for pos := range vecs {
-			vecs[pos] = rmsNorm(vecs[pos], w, eps)
-		}
-	}
-}
-
-// scaleQueriesByPosition applies Ministral 3's Llama-4-style query temperature
-// scaling after RoPE: each query vector at position pos is multiplied by
-// 1 + beta*ln(1 + floor(pos/origMaxPos)), matching HF's get_llama_4_attn_scale.
-// Positions below origMaxPos receive a factor of 1.0; beta == 0 is a no-op.
-func scaleQueriesByPosition(qs [][]float64, beta float64, origMaxPos int) {
-	if beta == 0 {
-		return
-	}
-	denom := float64(origMaxPos)
-	for pos := range qs {
-		scale := 1.0 + float64(beta*fmath.Log(1.0+math.Floor(float64(pos)/denom)))
-		if scale == 1.0 {
-			continue
-		}
-		for i := range qs[pos] {
-			qs[pos][i] *= scale
-		}
-	}
-}
-
-// causalWindowStart returns the earliest key position visible to query position
-// pos under a causal sliding window of width window, or 0 when window == 0
-// (full causal attention). Matches HF's sliding_window_overlay:
-// kv_idx > q_idx - sliding_window, i.e. kv_idx >= max(0, pos - window + 1).
-func causalWindowStart(pos, window int) int {
-	if window <= 0 || pos < window {
-		return 0
-	}
-	return pos - window + 1
-}
-
 // dot returns the sum of a[i]*b[i], summed in index order.
 func dot(a, b []float64) float64 {
 	var sum float64
@@ -300,23 +245,6 @@ func softmaxInPlace(x []float64) {
 	}
 	for i := range x {
 		x[i] /= sum
-	}
-}
-
-// applyHeadwiseOutputGate multiplies each attention head's output vector (after
-// softmax(Q·K^T)*V and before out_proj) by a per-head scalar gate
-// sigmoid(g_proj(h))[hd], where h is the post-input_layernorm attention input
-// (Spark 2.5, modeling_spark.py Spark2_5Attention.forward).
-func applyHeadwiseOutputGate(attnOuts, h [][]float64, gateWeight weightMatrix, nHeads, headDim, hiddenSize int) {
-	gateScores := linearBatch(h, gateWeight, nil, nHeads, hiddenSize)
-	for pos := range attnOuts {
-		for hd := range nHeads {
-			g := sigmoid(gateScores[pos][hd])
-			outHead := attnOuts[pos][hd*headDim : (hd+1)*headDim]
-			for d := range headDim {
-				outHead[d] *= g
-			}
-		}
 	}
 }
 

@@ -19,12 +19,17 @@ func resolveC5Fields(raw *rawLlamaConfig) (logitScale float64, err error) {
 			return 0, err
 		}
 	}
-	if raw.ModelType != "cohere" {
+	switch raw.ModelType {
+	case "cohere":
+		if raw.UseQKNorm != nil && *raw.UseQKNorm {
+			return 0, fmt.Errorf("use_qk_norm=true is not implemented for cohere")
+		}
+	case "glm4_moe", "llama4":
+		// Supported and resolved in Parse.
+	default:
 		if raw.UseQKNorm != nil {
 			return 0, fmt.Errorf("use_qk_norm is not implemented for %q", raw.ModelType)
 		}
-	} else if raw.UseQKNorm != nil && *raw.UseQKNorm {
-		return 0, fmt.Errorf("use_qk_norm=true is not implemented for cohere")
 	}
 
 	if raw.ModelType != "cohere2" && raw.SlidingWindowPattern != nil {
