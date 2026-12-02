@@ -412,6 +412,23 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 			logitMaxDiff:   1e-5,
 		},
 		{
+			name:         "lfm2_tiny_text",
+			goldenRel:    "testdata/lfm2_tiny_text_golden.json",
+			tinyCkptDir:  "lfm2-tiny",
+			nNew:         6,
+			emit:         emitTextDefault,
+			logitMaxDiff: 1e-5,
+		},
+		{
+			name:          "lfm2_real",
+			goldenRel:     "testdata/lfm2_real_golden.json.gz",
+			realCkptDir:   "lfm25-2.6b",
+			nNew:          8,
+			emit:          emitTextVocab,
+			needsKeyOrder: true,
+			logitMaxDiff:  1e-5,
+		},
+		{
 			name:          "gpt2_forward",
 			goldenRel:     "testdata/gpt2_forward_golden.json",
 			fullRel:       "testdata/gpt2_forward_full.json",

@@ -43,9 +43,9 @@ per architecture.
   `gemma3` text, `gemma4` text dense / MoE / K=V / E-model PLE & KV-sharing, and
   `embedding_gemma2` bidirectional text encoder — done and anchored), C7 Multi-head Latent
   Attention (`deepseek_v3` and `kimi_k2` — done and anchored; `deepseek_v2` implemented with
-  synthetic tests, not yet anchored against a committed HF golden),
-  hybrid recurrent/SSM (LFM2, Mamba-2, DeltaNet, KDA), and vision / audio towers. Each
-  family ships with its own HF anchor golden.
+  synthetic tests, not yet anchored against a committed HF golden), C8 hybrid recurrent/SSM
+  (`lfm2` short-convolution + attention — done and anchored; Mamba-2, DeltaNet, KDA, looped
+  ahead), and vision / audio towers. Each family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.
@@ -97,9 +97,10 @@ per architecture.
      `continuation_ids`, `stats`, `top_k`, `sample`, `scalar_position_logits_cosine`,
      `all_argmax`, `all_logits`, `ple_inputs`), preserves
      exact key order, and writes the optional `-full-out` companion file, while leaving the
-     no-subcommand CLI output unchanged. This covers 39 of 41 anchored goinfer decoder goldens
+     no-subcommand CLI output unchanged. This covers 41 of 43 anchored goinfer decoder goldens
      (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, `qwen3_real`, 10 Gemma 1–4 decoder
-     goldens, one of them the released Gemma 3 270M, and `deepseek_tiny_text` / `kimi_tiny_text`); only the
+     goldens, one of them the released Gemma 3 270M, `deepseek_tiny_text` / `kimi_tiny_text`,
+     and `lfm2_tiny_text` / `lfm2_real`); only the
      standalone `glm_ocr_rope` op golden (no checkpoint/forward) and `flint_tiny`'s embedded
      `window_513` config-override multi-checkpoint section remain outside single-prompt decode.
 

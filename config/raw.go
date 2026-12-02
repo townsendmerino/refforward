@@ -128,6 +128,17 @@ type rawLlamaConfig struct {
 	TopKMethod     string         `json:"topk_method"`
 	ScoringFunc    string         `json:"scoring_func"`
 	MoELayerFreq   *int           `json:"moe_layer_freq"`
+
+	// C8 LFM2 short-convolution hybrid fields.
+	NormEps               *float64         `json:"norm_eps"`
+	ConvBias              *bool            `json:"conv_bias"`
+	ConvLCache            *int             `json:"conv_L_cache"`
+	BlockMultipleOf       *int             `json:"block_multiple_of"`
+	BlockFFNDimMultiplier optNullableFloat `json:"block_ffn_dim_multiplier"`
+	BlockAutoAdjustFFDim  *bool            `json:"block_auto_adjust_ff_dim"`
+	FullAttnIdxs          []int            `json:"full_attn_idxs"`
+	BlockFFDim            *int             `json:"block_ff_dim"`
+	TieEmbedding          *bool            `json:"tie_embedding"`
 }
 
 // rawRopeCfg is a single rope_scaling / rope_parameters object.

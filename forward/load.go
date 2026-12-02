@@ -97,6 +97,8 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 			err = loadSpark25Layer(cfg, store, pfx, &layers[i])
 		case "gpt2":
 			err = loadGPT2Layer(cfg, store, fmt.Sprintf("%sh.%d.", basePfx, i), &layers[i])
+		case "lfm2":
+			err = loadLFM2Layer(cfg, lc, store, pfx, &layers[i])
 		default:
 			err = loadStandardLayer(cfg, lc, store, pfx, &layers[i])
 		}
@@ -179,6 +181,8 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 		return "model.", "model.tok_embeddings.weight", "model.norm.weight", "output.weight"
 	case "spark2_5":
 		return "model.", "model.embedding.weight", "model.norm.weight", "lm_head.weight"
+	case "lfm2":
+		return "model.", "model.embed_tokens.weight", "model.embedding_norm.weight", "lm_head.weight"
 	case "gpt2":
 		if store.Has("transformer.wte.weight") {
 			return "transformer.", "transformer.wte.weight", "transformer.ln_f.weight", "lm_head.weight"

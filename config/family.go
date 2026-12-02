@@ -21,7 +21,7 @@ func defaultRopeTheta(modelType string) float64 {
 	switch modelType {
 	case "smollm3":
 		return 2000000.0
-	case "ministral3", "qwen2_5_vl", "mixtral":
+	case "ministral3", "qwen2_5_vl", "mixtral", "lfm2":
 		return 1000000.0
 	case "olmo3", "qwen3_vl", "cohere", "llama4":
 		return 500000.0
