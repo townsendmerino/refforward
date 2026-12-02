@@ -23,8 +23,9 @@ type moeRouterSpec struct {
 	logitSoftcap         float64   // > 0 applies cap*tanh(logit/cap) before scoring (Laguna)
 	correctionBias       []float64 // optional e_score_correction_bias added for selection only
 	perExpertScale       []float64 // optional per-expert multiplier applied after top-k normalization (Gemma 4 MoE)
-	numGroups            int       // > 1 enables group-limited top-k (GLM-4-MoE)
+	numGroups            int       // > 1 enables group-limited top-k (GLM-4-MoE, DeepSeek V2/V3, Kimi K2)
 	topKGroup            int       // number of groups kept when numGroups > 1
+	groupTopK            int       // experts summed per group to score groups (1 = max for DeepSeek V2; <= 0 or 2 = top-2 sum)
 }
 
 // selectTopK picks the k largest entries in scores in descending order,
@@ -91,14 +92,22 @@ func normalizeTopKWeights(topWeights []float64, p, eps float64) {
 
 // applyGroupMask implements DeepSeek/GLM-4-MoE group-limited routing:
 // experts are partitioned into nGroups contiguous groups, each group is scored
-// by the sum of its top-2 selection scores, the top topKGroup groups are kept,
-// and experts outside those groups are masked to -Inf.
-func applyGroupMask(selScores []float64, nGroups, topKGroup int) []float64 {
+// by the sum of its top groupTopK selection scores (1 = max for DeepSeek V2;
+// 2 = top-2 sum for GLM-4-MoE / DeepSeek V3 / Kimi K2), the top topKGroup
+// groups are kept, and experts outside those groups are masked to -Inf.
+func applyGroupMask(selScores []float64, nGroups, topKGroup, groupTopK int) []float64 {
+	if groupTopK <= 0 {
+		groupTopK = 2
+	}
 	groupSize := len(selScores) / nGroups
 	groupScores := make([]float64, nGroups)
 	for g := range nGroups {
-		top2, _ := selectTopK(selScores[g*groupSize:(g+1)*groupSize], 2, 0)
-		groupScores[g] = top2[0] + top2[1]
+		topG, _ := selectTopK(selScores[g*groupSize:(g+1)*groupSize], groupTopK, 0)
+		sum := topG[0]
+		for _, v := range topG[1:] {
+			sum += v
+		}
+		groupScores[g] = sum
 	}
 	_, chosenGroups := selectTopK(groupScores, topKGroup, 0)
 	keepGroup := make([]bool, nGroups)
@@ -164,7 +173,7 @@ func routeTokens(routerLogits [][]float64, spec moeRouterSpec) (topWeights [][]f
 			}
 		}
 		if spec.numGroups > 1 {
-			selScores = applyGroupMask(selScores, spec.numGroups, spec.topKGroup)
+			selScores = applyGroupMask(selScores, spec.numGroups, spec.topKGroup, spec.groupTopK)
 		}
 
 		_, idx := selectTopK(selScores, spec.topK, 0)

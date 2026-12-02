@@ -300,6 +300,7 @@ func (m *Model) moeMLP(moe *decoderMoELayer, h [][]float64) [][]float64 {
 		correctionBias:       moe.correctionBias,
 		numGroups:            moeCfg.NumGroups,
 		topKGroup:            moeCfg.TopKGroup,
+		groupTopK:            moeCfg.GroupTopK,
 	})
 
 	out := dispatchMoEExperts(h, nExp, topWeights, topExperts, moeCfg.RouterWeightOnInput, func(expertIdx int, expIn [][]float64) [][]float64 {

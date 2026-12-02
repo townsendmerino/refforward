@@ -94,10 +94,11 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 	if err != nil {
 		return nil, RoPE{}, 0, 0, err
 	}
-	if raw.ModelType == "cohere" || raw.ModelType == "cohere2" || raw.ModelType == "llama4" {
-		// Cohere, Cohere2, and Llama 4 use interleaved/complex RoPE, pairing
-		// adjacent elements (2i, 2i+1). Reuse MRoPEPairwise with zero MRoPESection
-		// so applyRoPE rotates adjacent pairs using scalar position stream 0.
+	if raw.ModelType == "cohere" || raw.ModelType == "cohere2" || raw.ModelType == "llama4" || raw.ModelType == "deepseek_v2" {
+		// Cohere, Cohere2, Llama 4, and DeepSeek V2 use interleaved/complex RoPE,
+		// pairing adjacent elements (2i, 2i+1). Reuse MRoPEPairwise with zero
+		// MRoPESection so applyRoPE rotates adjacent pairs using scalar position
+		// stream 0.
 		rope.MRoPELayout = MRoPEPairwise
 	}
 	for i := range layers {

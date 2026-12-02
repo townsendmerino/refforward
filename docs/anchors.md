@@ -52,6 +52,8 @@ the commit given here: `git show <commit>:<path>`.
 | `gemma4_vl_bidir_tiny_text_golden.json` (checkpoint gitignored in goinfer `testdata/gemma4-vl-bidir-tiny/`) | `scripts/pin_gemma4_vl_bidir_tiny.py` | `c14d53cef` |
 | `gemma4_emodel_tiny_golden.json` (checkpoint gitignored in goinfer `testdata/gemma4-emodel-tiny/`) | `scripts/pin_gemma4_emodel_tiny.py` | `c14d53cef` |
 | `embeddinggemma2-tiny/golden.json` (+ `embeddinggemma2-tiny/`) | `scripts/pin_embeddinggemma2_tiny.py` | `c14d53cef` |
+| `deepseek_tiny_text_golden.json` (+ `deepseek-tiny/`) | `scripts/pin_deepseek_tiny.py` | `c14d53cef` |
+| `kimi_tiny_text_golden.json` (checkpoint gitignored in goinfer `testdata/kimi-tiny/`) | `scripts/pin_kimi_tiny.py` | `c14d53cef` |
 
 ### EmbeddingGemma 2 bars
 
@@ -65,6 +67,15 @@ The same modelling code with its float32 casts (RMSNorm, RoPE, softmax) raised t
 | HF float64 vs golden | 7.82e-5 | 3.092e-5 |
 | refforward vs golden | 7.82e-5 | 3.092e-5 |
 | refforward vs HF float64 | 1.4e-13 | 3.7e-14 |
+
+### MLA options with no committed golden
+
+`deepseek-tiny` and `kimi-tiny` cover DeepSeek V3 with a q-LoRA bottleneck, interleaved RoPE and no YaRN. Everything else,
+including all of `deepseek_v2`, has synthetic tests and no committed HF golden. It was also compared once, outside the test
+suite, with HF's modelling code (transformers 5.16.1) run in float64 on random 3-layer models: V2 with direct q,
+group-limited routing, YaRN with equal and unequal `mscale`/`mscale_all_dim`, and `attention_bias`; V3 with direct q,
+`rope_interleave=false`, the same two YaRN cases, `norm_topk_prob=false` and `attention_bias`. All 11 agree with refforward
+to 1.8e-14 on the last-token logits.
 
 ## Encoder goldens (from aikit, in `testdata/aikit/`)
 

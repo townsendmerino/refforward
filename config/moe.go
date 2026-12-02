@@ -48,16 +48,18 @@ type MoEConfig struct {
 	RouterWeightOnInput      bool    // multiply expert input by router weight instead of output (Llama 4)
 	RoutedScalingFactor      float64 // scalar applied to routed expert weights/output (default 1.0)
 	RouterLogitSoftcap       float64 // > 0 applies cap*tanh(logit/cap) before sigmoid (Laguna)
-	HasCorrectionBias        bool    // adds e_score_correction_bias during top-k selection only (GLM-4-MoE, Laguna)
-	NumGroups                int     // group-limited top-k group count (GLM-4-MoE; <= 1 means no group limit)
-	TopKGroup                int     // number of groups kept when NumGroups > 1 (GLM-4-MoE)
+	HasCorrectionBias        bool    // adds e_score_correction_bias during top-k selection only (GLM-4-MoE, Laguna, DeepSeek V3, Kimi K2)
+	NumGroups                int     // group-limited top-k group count (<= 1 means no group limit)
+	TopKGroup                int     // number of groups kept when NumGroups > 1
+	GroupTopK                int     // experts summed per group to score groups (1 = max for DeepSeek V2; 0 or 2 = top-2 sum for GLM-4-MoE / DeepSeek V3 / Kimi K2)
 	SharedExpertIntermediate int     // > 0 enables a shared SwiGLU expert
 	SharedExpertGated        bool    // sigmoid-gated shared expert (Qwen2-MoE) vs ungated (GLM-4-MoE, Flint, Llama 4, Laguna)
 }
 
 func isMoEModelType(modelType string) bool {
 	switch modelType {
-	case "mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna":
+	case "mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna",
+		"deepseek_v2", "deepseek_v3", "kimi_k2":
 		return true
 	default:
 		return false
@@ -99,6 +101,10 @@ func resolveMoEConfig(raw *rawLlamaConfig) (MoEConfig, []bool, error) {
 		return resolveLlama4MoE(raw, isMoE)
 	case "laguna":
 		return resolveLagunaMoE(raw, isMoE)
+	case "deepseek_v2":
+		return resolveDeepSeekV2MoE(raw, isMoE)
+	case "deepseek_v3", "kimi_k2":
+		return resolveDeepSeekV3MoE(raw, isMoE)
 	default:
 		return MoEConfig{}, nil, fmt.Errorf("unsupported MoE model_type %q", raw.ModelType)
 	}
