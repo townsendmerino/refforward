@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/townsendmerino/refforward/config"
+	"github.com/townsendmerino/refforward/internal/fmath"
 	"github.com/townsendmerino/refforward/safetensors"
 )
 
@@ -13,7 +14,7 @@ import (
 func rmsNorm(x, w []float64, eps float64) []float64 {
 	var sumSq float64
 	for _, v := range x {
-		sumSq += v * v
+		sumSq += float64(v * v)
 	}
 	invRMS := 1.0 / math.Sqrt(sumSq/float64(len(x))+eps)
 	y := make([]float64, len(x))
@@ -100,7 +101,7 @@ func linearBatchParallel(xs [][]float64, w weightMatrix, bias []float64, outDim,
 			for pos, x := range xs {
 				var sum float64
 				for c := range inDim {
-					sum += rowBuf[c] * x[c]
+					sum += float64(rowBuf[c] * x[c])
 				}
 				if bias != nil {
 					sum += bias[r]
@@ -168,7 +169,7 @@ func scaleQueriesByPosition(qs [][]float64, beta float64, origMaxPos int) {
 	}
 	denom := float64(origMaxPos)
 	for pos := range qs {
-		scale := 1.0 + beta*math.Log(1.0+math.Floor(float64(pos)/denom))
+		scale := 1.0 + float64(beta*fmath.Log(1.0+math.Floor(float64(pos)/denom)))
 		if scale == 1.0 {
 			continue
 		}
@@ -193,7 +194,7 @@ func causalWindowStart(pos, window int) int {
 func dot(a, b []float64) float64 {
 	var sum float64
 	for i := range a {
-		sum += a[i] * b[i]
+		sum += float64(a[i] * b[i])
 	}
 	return sum
 }
@@ -207,7 +208,7 @@ func softmaxInPlace(x []float64) {
 	}
 	var sum float64
 	for i, v := range x {
-		e := math.Exp(v - m)
+		e := fmath.Exp(v - m)
 		x[i] = e
 		sum += e
 	}
@@ -235,19 +236,19 @@ func applyHeadwiseOutputGate(attnOuts, h [][]float64, gateWeight weightMatrix, n
 
 // silu is x * sigmoid(x), the activation in SwiGLU's gate.
 func silu(x float64) float64 {
-	return x / (1.0 + math.Exp(-x))
+	return x / (1.0 + fmath.Exp(-x))
 }
 
 // sigmoid is 1 / (1 + exp(-x)), used for Spark 2.5's head-wise attention gate.
 func sigmoid(x float64) float64 {
-	return 1.0 / (1.0 + math.Exp(-x))
+	return 1.0 / (1.0 + fmath.Exp(-x))
 }
 
 // gelu is the exact-erf GELU activation, 0.5 * x * (1 + erf(x / sqrt(2))),
 // matching PyTorch nn.functional.gelu(x, approximate="none") and HF's
 // ACT2FN["gelu"] (Spark 2.5 GeGLU MLP).
 func gelu(x float64) float64 {
-	return 0.5 * x * (1.0 + math.Erf(x/math.Sqrt2))
+	return 0.5 * x * (1.0 + fmath.Erf(x/math.Sqrt2))
 }
 
 // Argmax returns the lowest index with the maximum value in xs.

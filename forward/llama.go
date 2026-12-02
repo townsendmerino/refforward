@@ -5,7 +5,10 @@
 // the Hugging Face modeling code states it, so a reader can check it line by line,
 // and it shares no code with any engine it is used to check. Weights stay in their
 // stored dtype (F32, BF16 or F16) and are converted to float64 a row at a time, which
-// is exact, so the only rounding is float64 arithmetic.
+// is exact, so the only rounding is float64 arithmetic. Every floating-point product
+// feeding +, -, += or -= is wrapped in float64(...) to forbid compiler FMA fusion,
+// and all transcendental functions go through internal/fmath so outputs are
+// bit-identical on every architecture (see docs/plan.md).
 //
 // Supported families are llama, qwen2, qwen3, mistral (full and sliding window),
 // phi3, internlm2, internlm3, dense granite, smollm3, ministral3, olmo3, spark2_5,
@@ -319,7 +322,7 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int) 
 				t := start + k
 				vHead := vs[t][kvHead*headDim : (kvHead+1)*headDim]
 				for d := range headDim {
-					outHead[d] += w * vHead[d]
+					outHead[d] += float64(w * vHead[d])
 				}
 			}
 		}
@@ -362,7 +365,7 @@ func (m *Model) mlp(layer *llamaLayer, h [][]float64) [][]float64 {
 func addScaled(x, delta [][]float64, s float64) {
 	for pos := range x {
 		for i := range x[pos] {
-			x[pos][i] += delta[pos][i] * s
+			x[pos][i] += float64(delta[pos][i] * s)
 		}
 	}
 }

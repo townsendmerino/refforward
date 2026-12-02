@@ -1,5 +1,9 @@
 // Package config parses Hugging Face config.json files for architectures
 // supported by refforward.
+//
+// Any floating-point product feeding an addition or subtraction is wrapped in
+// float64(...) and non-exact math calls go through internal/fmath so outputs
+// are bit-identical across architectures (see docs/plan.md).
 package config
 
 import (

@@ -57,7 +57,7 @@ func linearSerial(x []float64, w safetensors.View, bias []float64, outDim, inDim
 		}
 		var sum float64
 		for c := range inDim {
-			sum += rowBuf[c] * x[c]
+			sum += float64(rowBuf[c] * x[c])
 		}
 		if bias != nil {
 			sum += bias[r]

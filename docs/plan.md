@@ -100,3 +100,19 @@ saved in `f32`. When generating an HF anchor golden on CPU:
   3. **Read-only memory mapping.** On darwin and linux, safetensors files are mapped read-only
      with `syscall.Mmap` (falling back to reading into memory elsewhere) so tensor views point
      directly into the mapping and the OS pages weights on demand.
+- **Identical output bits on every architecture.** Goldens must not drift between arm64 and
+  amd64 (or across harmless refactors that change compiler instruction selection). Two rules
+  guarantee bit-identical IEEE-754 `float64` results everywhere:
+  1. **No FMA fusion.** Every floating-point product feeding `+`, `-`, `+=`, or `-=` is wrapped
+     in an explicit `float64(...)` conversion so the Go compiler rounds the product instead of
+     fusing multiply-add instructions on architectures with FMA (such as arm64).
+  2. **Own transcendental functions (`internal/fmath`).** Every non-exact transcendental call
+     (`Exp`, `Log`, `Sin`, `Cos`, `Pow`, `Erf`) goes through `internal/fmath`, which ports the
+     Go standard library's pure-Go implementations without FMA fusion and without
+     architecture-specific assembly. Exact operations (`math.Sqrt`, `Abs`, `Floor`, `Ceil`,
+     `Trunc`, `Float*bits`/`frombits`, `Frexp`, `Ldexp`, `Modf`, `Copysign`, `Signbit`,
+     `IsNaN`, `IsInf`, `Inf`, `NaN`) stay on `math`.
+  Enforced by `TestArchFreeMathGuards` (`ExactMathAllowlist` and `NoUnwrappedFloatProduct` in
+  `archfree_test.go`), `internal/fmath`'s accuracy and sweep-hash tests
+  (`internal/fmath/fmath_test.go`), and the single cross-architecture pinned hash in
+  `TestAnchorLlamaTinyBitIdentity` (`forward/llama_test.go`).

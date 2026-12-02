@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/townsendmerino/refforward/config"
+	"github.com/townsendmerino/refforward/internal/fmath"
 )
 
 // ropeInvFreq returns RoPE's per-pair rotation rates, theta^(-2i/rotaryDim) for
@@ -17,7 +18,7 @@ func ropeInvFreq(rotaryDim int, theta float64) []float64 {
 	half := rotaryDim / 2
 	inv := make([]float64, half)
 	for i := range half {
-		inv[i] = 1.0 / math.Pow(theta, float64(2*i)/float64(rotaryDim))
+		inv[i] = 1.0 / fmath.Pow(theta, float64(2*i)/float64(rotaryDim))
 	}
 	return inv
 }
@@ -29,7 +30,7 @@ func yarnMScale(scale, mscale float64) float64 {
 	if scale <= 1 {
 		return 1.0
 	}
-	return 0.1*mscale*math.Log(scale) + 1.0
+	return float64(0.1*mscale*fmath.Log(scale)) + 1.0
 }
 
 // yarnAttentionFactor returns the cos/sin amplitude multiplier for YaRN RoPE.
@@ -65,7 +66,7 @@ func yarnInvFreq(rotaryDim int, r config.RoPE) ([]float64, float64) {
 	// Inverse of the rotation-count formula: pair index where a frequency makes
 	// numRotations full turns over origMaxPos tokens.
 	findCorrectionDim := func(numRotations float64) float64 {
-		return (dim * math.Log(origMaxPos/(numRotations*2*math.Pi))) / (2 * math.Log(base))
+		return (dim * fmath.Log(origMaxPos/(numRotations*2*math.Pi))) / (2 * fmath.Log(base))
 	}
 	low := findCorrectionDim(r.BetaFast)
 	high := findCorrectionDim(r.BetaSlow)
@@ -81,12 +82,12 @@ func yarnInvFreq(rotaryDim int, r config.RoPE) ([]float64, float64) {
 
 	inv := make([]float64, half)
 	for i := range half {
-		posFreq := math.Pow(base, float64(2*i)/dim)
+		posFreq := fmath.Pow(base, float64(2*i)/dim)
 		invExtrap := 1.0 / posFreq
 		invInterp := 1.0 / (factor * posFreq)
 		ramp := min(max((float64(i)-low)/(high-low), 0), 1)
 		extrapFactor := 1.0 - ramp
-		inv[i] = invInterp*(1.0-extrapFactor) + invExtrap*extrapFactor
+		inv[i] = float64(invInterp*(1.0-extrapFactor)) + float64(invExtrap*extrapFactor)
 	}
 	return inv, yarnAttentionFactor(r)
 }
@@ -137,25 +138,6 @@ func mropeStreamMap(layout config.MRoPELayout, section [3]int, half int) []int {
 	return streams
 }
 
-// applyRoPE1D rotates the leading 2*len(invFreq) channels of each head in place
-// by scalar position pos using NeoX half-split pairing (i, i+half). Trailing
-// channels beyond 2*len(invFreq) pass through untouched (partial RoPE).
-func applyRoPE1D(vec []float64, nHeads, headDim, pos int, invFreq []float64, attnFactor float64) {
-	half := len(invFreq)
-	p := float64(pos)
-	for h := range nHeads {
-		head := vec[h*headDim : (h+1)*headDim]
-		for i := range half {
-			angle := p * invFreq[i]
-			c, s := math.Cos(angle)*attnFactor, math.Sin(angle)*attnFactor
-			x1 := head[i]
-			x2 := head[i+half]
-			head[i] = x1*c - x2*s
-			head[i+half] = x2*c + x1*s
-		}
-	}
-}
-
 // applyRoPE rotates the leading 2*len(invFreq) channels of each head in place
 // using the 3-stream position pos (temporal, height, width), scaling cos and sin
 // by attnFactor (1.0 except YaRN). Trailing channels beyond 2*len(invFreq) are
@@ -169,27 +151,26 @@ func applyRoPE1D(vec []float64, nHeads, headDim, pos int, invFreq []float64, att
 //   - All other layouts (NeoX rotate_half): half-split elements (i, i+half) within
 //     the rotary prefix head[:2*half].
 func applyRoPE(vec []float64, nHeads, headDim int, pos [3]int, invFreq []float64, attnFactor float64, layout config.MRoPELayout, streams []int) {
-	if layout == config.MRoPENone {
-		applyRoPE1D(vec, nHeads, headDim, pos[0], invFreq, attnFactor)
-		return
-	}
 	half := len(invFreq)
 	for h := range nHeads {
 		head := vec[h*headDim : (h+1)*headDim]
 		for i := range half {
-			angle := float64(pos[streams[i]]) * invFreq[i]
-			c, s := math.Cos(angle)*attnFactor, math.Sin(angle)*attnFactor
-			if layout == config.MRoPEPairwise {
-				x1 := head[2*i]
-				x2 := head[2*i+1]
-				head[2*i] = x1*c - x2*s
-				head[2*i+1] = x2*c + x1*s
-			} else {
-				x1 := head[i]
-				x2 := head[i+half]
-				head[i] = x1*c - x2*s
-				head[i+half] = x2*c + x1*s
+			p := pos[0]
+			if streams != nil {
+				p = pos[streams[i]]
 			}
+			angle := float64(p) * invFreq[i]
+			c, s := fmath.Cos(angle)*attnFactor, fmath.Sin(angle)*attnFactor
+			var i1, i2 int
+			if layout == config.MRoPEPairwise {
+				i1, i2 = 2*i, 2*i+1
+			} else {
+				i1, i2 = i, i+half
+			}
+			x1 := head[i1]
+			x2 := head[i2]
+			head[i1] = float64(x1*c) - float64(x2*s)
+			head[i2] = float64(x2*c) + float64(x1*s)
 		}
 	}
 }

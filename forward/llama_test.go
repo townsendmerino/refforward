@@ -395,7 +395,7 @@ func TestAnchorLlamaTinyBitIdentity(t *testing.T) {
 	gotHash := hashFloat64s(gotLogits)
 	t.Logf("pinned logits sha256=%s cont=%v", gotHash, gotCont)
 
-	const pinnedLogitsSHA256 = "18215265c748e2135285cc1a989273cf75f2b38fc30be36b084c27ae1166f34d"
+	const pinnedLogitsSHA256 = "5bb26ae90f2da399c1ec0658614ea2dceaa546336b4b6f948b18aa8f3def0271"
 	pinnedCont := []int{45, 125, 111, 224, 146, 111}
 	if gotHash != pinnedLogitsSHA256 {
 		t.Errorf("last_logits sha256 = %s, want %s", gotHash, pinnedLogitsSHA256)
