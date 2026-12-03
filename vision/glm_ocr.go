@@ -157,6 +157,7 @@ type GlmOcrOutput struct {
 	PostLayerNorm   [][]float64 // [totalPatches][hiddenSize] after blocks + post_layernorm
 	LastHiddenState [][]float64 // [totalMerged][outHiddenSize] after Conv2d downsample
 	PoolerOutput    [][]float64 // [totalMerged][outHiddenSize] after patch merger
+	PosIDs          [][2]int    // block-major (row, col) patch coordinates used for 2D RoPE
 }
 
 type glmOcrBlock struct {
@@ -458,6 +459,7 @@ func (m *GlmOcrModel) Forward(pixelValues [][]float64, gridTHW [][3]int) (*GlmOc
 		PostLayerNorm:   s2,
 		LastHiddenState: s3,
 		PoolerOutput:    s4,
+		PosIDs:          posIDs,
 	}, nil
 }
 

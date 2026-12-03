@@ -258,7 +258,7 @@ func (m *Siglip2Model) Forward(patches [][]float64, gridH, gridW int, attentionM
 	h := cfg.HiddenSize
 	hidden := linearBatch(patches, m.patchW, m.patchB, h, cfg.PatchInputDim)
 
-	resizedPos := resizeBilinearAA(m.posEmbed, cfg.PosGridSize, cfg.PosGridSize, h, gridH, gridW)
+	resizedPos := ResizeBilinearAA(m.posEmbed, cfg.PosGridSize, cfg.PosGridSize, h, gridH, gridW)
 	for pos := range validTokens {
 		posRow := resizedPos[pos*h : (pos+1)*h]
 		for d := range h {
@@ -330,10 +330,10 @@ func bilinearAAWeights1D(inSize, outSize int) [][]aaTap {
 	return rows
 }
 
-// resizeBilinearAA resamples a row-major [srcH, srcW, channels] float64 grid to
+// ResizeBilinearAA resamples a row-major [srcH, srcW, channels] float64 grid to
 // [dstH, dstW, channels], matching PyTorch's
 // F.interpolate(..., size=(dstH, dstW), mode="bilinear", align_corners=False, antialias=True).
-func resizeBilinearAA(src []float64, srcH, srcW, channels, dstH, dstW int) []float64 {
+func ResizeBilinearAA(src []float64, srcH, srcW, channels, dstH, dstW int) []float64 {
 	if srcH == dstH && srcW == dstW {
 		out := make([]float64, len(src))
 		copy(out, src)

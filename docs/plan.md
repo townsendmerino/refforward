@@ -143,6 +143,18 @@ per architecture.
      single-layer op golden, and `flint_tiny`'s embedded
      `window_513` config-override multi-checkpoint section remain outside single-prompt decode.
 
+  **Vision towers and multimodal projectors (`refforward vision`):** follows the same
+  `{"meta": {...}, "tiles"?: ..., "floats"?: ..., "grid_field"?: ..., "key_order"?: [...]}` inputs
+  convention with `-ckpt`, optional `-kind` (auto-detected from `config.json`), `-emit name=quantity`,
+  exact top-level and nested key-order preservation, `meta` validation against checkpoint config, and
+  embedded JSON `weights` fallback for projectors whose tiny fixtures carry weights in JSON rather
+  than safetensors (`pixtral_projector`, `lfm2vl_projector`). It covers all 11 tracked tiny vision
+  tower and projector goldens in goinfer (`siglip` both copies, `siglip2_naflex`, `pixtral` tower &
+  projector, `lfm2_vl` projector, `qwen2_5_vl`, `qwen3_5`, `qwen3_vl` DeepStack, `glm_ocr`, and
+  `gemma4`), plus opt-in coverage for the two tracked real Gemma 4 vision goldens when their
+  checkpoints are present; processor/tokenizer layout goldens (`lfm2vl_layout_golden.json`) stay
+  outside `refforward`.
+
 ## Open question: HF anchor precision (`f32` vs `bf16`)
 
 Real checkpoints are distributed in `bf16` (or `f16`), while tiny synthetic fixtures are
