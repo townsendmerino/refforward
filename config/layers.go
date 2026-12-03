@@ -52,10 +52,13 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			UseRoPE:           useRoPE[i],
 			IsMoE:             isMoE[i],
 			IsShortConv:       layerTypes[i] == "conv",
+			IsMamba2:          layerTypes[i] == "linear_attention",
+			IsMLPOnly:         layerTypes[i] == "mlp",
 		}
 	}
-	if raw.ModelType == "gpt2" {
-		// GPT-2 uses learned absolute position embeddings (wpe), not RoPE.
+	if raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h" {
+		// GPT-2 uses learned absolute position embeddings (wpe); Nemotron-H uses
+		// NoPE attention (no rotary embeddings).
 		for i := range layers {
 			layers[i].UseRoPE = false
 		}
@@ -169,7 +172,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		switch raw.ModelType {
 		case "olmo3", "smollm3", "qwen3", "spark2_5", "qwen2_5_vl", "cohere2",
 			"qwen2_moe", "flint", "llama4", "laguna",
-			"gemma2", "gemma3", "gemma4", "lfm2":
+			"gemma2", "gemma3", "gemma4", "lfm2", "granitemoehybrid", "nemotron_h":
 		default:
 			return nil, nil, nil, fmt.Errorf("layer_types is not implemented for %q", raw.ModelType)
 		}
@@ -185,6 +188,18 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 					continue
 				}
 				return nil, nil, nil, fmt.Errorf("layer_types[%d] = %q is not implemented for lfm2", i, lt)
+			}
+			if raw.ModelType == "granitemoehybrid" {
+				if lt == "mamba" || lt == "linear_attention" || lt == "attention" || lt == "full_attention" {
+					continue
+				}
+				return nil, nil, nil, fmt.Errorf("layer_types[%d] = %q is not implemented for granitemoehybrid", i, lt)
+			}
+			if raw.ModelType == "nemotron_h" {
+				if lt == "mamba" || lt == "linear_attention" || lt == "attention" || lt == "full_attention" || lt == "mlp" || lt == "moe" {
+					continue
+				}
+				return nil, nil, nil, fmt.Errorf("layer_types[%d] = %q is not implemented for nemotron_h", i, lt)
 			}
 			if lt != "full_attention" && lt != "sliding_attention" {
 				return nil, nil, nil, fmt.Errorf("layer_types[%d] = %q is not implemented", i, lt)

@@ -57,6 +57,10 @@ the commit given here: `git show <commit>:<path>`.
 | `kimi_tiny_text_golden.json` (checkpoint gitignored in goinfer `testdata/kimi-tiny/`) | `scripts/pin_kimi_tiny.py` | `c14d53cef` |
 | `lfm2_tiny_text_golden.json` (+ `lfm2-tiny/`) | `scripts/pin_lfm2_tiny.py` | `c14d53cef` |
 | `lfm2_real_golden.json.gz` (LFM2.5-2.6B, opt-in) | `scripts/pin_lfm2_real.py` | `c14d53cef` |
+| `granite_mamba_golden.json` (isolated GraniteMoeHybrid Mamba-2 op) | `scripts/pin_granite_mamba.py` | `c14d53cef` |
+| `granite_tiny_text_golden.json` (checkpoint gitignored in goinfer `testdata/granite-tiny/`) | `scripts/pin_granite_tiny.py` | `c14d53cef` |
+| `nemotron_tiny_text_golden.json` (+ `nemotron-tiny/`) | `scripts/pin_nemotron_tiny.py` | `c14d53cef` |
+| `nemotron3nano_tiny_text_golden.json` (+ `nemotron3nano-tiny/`) | `scripts/pin_nemotron3nano_tiny.py` | `c14d53cef` |
 
 ### EmbeddingGemma 2 bars
 
@@ -102,6 +106,26 @@ of `lfm2_real_golden.json.gz`, HF transformers 5.12.0 with its float32 casts rai
 worst, the same distance as refforward, and agrees with refforward to 2.3e-13. A second float32 run of HF on another
 machine is 3.5e-5 from the golden, so that much is float32 noise in the golden itself. The argmax and all 8 continuation
 ids match.
+
+### Mamba-2 hybrid options with no committed golden
+
+`granite-tiny` covers GraniteMoeHybrid with `position_embedding_type=null` (NoPE), `mamba_n_groups=1`, `mamba_conv_bias=true`,
+`mamba_proj_bias=false`, `attention_bias=false`, infinite `time_step_limit` upper bound, and 8 routed experts + shared MLP;
+`granite_mamba_golden.json` additionally anchors `mamba_n_groups=2` with non-trivial `D`, `dt_bias`, `norm.weight`, and
+`conv1d.bias`. The remaining options (`position_embedding_type="rope"`, `mamba_proj_bias=true`, `mamba_conv_bias=false`,
+`mamba_d_conv` 1 and 5, finite `time_step_limit`, `attention_bias=true`, dense `num_local_experts=0`, and v5 MoE tensor
+names) have synthetic tests and were also compared once, outside the test suite, with HF transformers 5.16.1 run in float64
+(float32 casts raised to float64, including multi-chunk `mamba_chunk_size=4` over 12 tokens and prompt length 3 < kernel 5);
+all 4 configs agree with refforward to 2.132e-13 on the last-token logits.
+
+`nemotron-tiny` and `nemotron3nano-tiny` cover single-op Nemotron-H with `n_groups=1`, `n_group=1`, `use_bias=false`,
+`mlp_bias=false`, `use_conv_bias=true`, `norm_topk_prob=true`, and no latent MoE bottleneck. The remaining options
+(`hybrid_override_pattern`, `n_groups` > 1 grouped `Zamba2RMSNormGated`, `n_group` > 1 group-limited sigmoid routing with
+non-zero `e_score_correction_bias`, `norm_topk_prob=false`, `moe_latent_size` with `fc1_latent_proj` / `fc2_latent_proj`,
+`use_bias=true`, `mlp_bias=true`, `use_conv_bias=false`, `time_step_min` floor clamping, `conv_kernel` 1 and 5, and
+transformers 5.16+ tensor names) have synthetic tests and were also compared once with HF transformers 5.16.1 run in float64
+across 4 random configs (including multi-chunk `chunk_size=3`/`4` over 10–12 tokens and prompt length 3 < kernel 5); all 4
+agree with refforward to 1.804e-16 on the last-token logits.
 
 ## Encoder goldens (from aikit, in `testdata/aikit/`)
 

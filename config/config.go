@@ -56,6 +56,8 @@ const (
 	// ActGELUNew is the OpenAI/Hendrycks tanh GELU approximation:
 	// 0.5*x*(1 + tanh(sqrt(2/pi)*(x + 0.044715*x^3))) (GPT-2 gelu_new).
 	ActGELUNew
+	// ActReLU2 is squared ReLU: max(0, x)^2 (Nemotron-H MLP and MoE experts).
+	ActReLU2
 )
 
 // MRoPELayout describes how a multimodal decoder maps rotary frequency indices
@@ -152,6 +154,12 @@ type LayerConfig struct {
 	// IsShortConv reports whether this layer uses LFM2's depthwise causal short
 	// convolution instead of self-attention.
 	IsShortConv bool
+	// IsMamba2 reports whether this layer uses a Mamba-2 SSM mixer instead of
+	// self-attention.
+	IsMamba2 bool
+	// IsMLPOnly reports whether this single-op layer is a dense MLP block
+	// (Nemotron-H "mlp").
+	IsMLPOnly bool
 }
 
 // Llama holds the resolved hyperparameters for a causal decoder (llama, qwen2,
@@ -159,8 +167,8 @@ type LayerConfig struct {
 // ministral3, olmo3, spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and
 // qwen3_vl, cohere, cohere2, gpt2, gemma, gemma2, gemma3, gemma4, sparse MoE
 // decoders mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna,
-// MLA decoders deepseek_v2, deepseek_v3, kimi_k2, and hybrid short-convolution
-// decoder lfm2).
+// MLA decoders deepseek_v2, deepseek_v3, kimi_k2, hybrid short-convolution
+// decoder lfm2, and Mamba-2 hybrids granitemoehybrid and nemotron_h).
 type Llama struct {
 	ModelType             string
 	VocabSize             int
@@ -183,7 +191,9 @@ type Llama struct {
 	AttnGateAct           AttnGateAct // activation for g_proj (AttnGateNone when AttnOutputGate is false)
 	AttentionSinks        bool        // per-head learned softmax sink logits (Flint)
 	LearnedPosEmbed       bool        // learned absolute position embeddings added to token embeddings (GPT-2 wpe)
-	NonGatedMLP           bool        // 2-matrix dense MLP down(act(up(x))) instead of gated GLU (GPT-2)
+	NonGatedMLP           bool        // 2-matrix MLP down(act(up(x))) instead of gated GLU (GPT-2, Nemotron-H)
+	MLPBias               bool        // biases on MLP / latent projections (Nemotron-H)
+	SingleOpLayers        bool        // one norm + one op (mamba/attn/mlp/moe) + residual per layer (Nemotron-H)
 
 	// The forward applies these scalars uniformly. Non-granite families get 1.0
 	// (and 1/sqrt(HeadDim) attention scale); non-cohere families get LogitScale 1.0.
@@ -211,6 +221,7 @@ type Llama struct {
 	MLA                MLAConfig
 	MoE                MoEConfig
 	ShortConv          ShortConvConfig
+	Mamba2             Mamba2Config
 	Layers             []LayerConfig
 }
 
@@ -242,9 +253,9 @@ func Parse(data []byte) (Llama, error) {
 		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna",
 		"gemma", "gemma2", "gemma3", "gemma4",
 		"deepseek_v2", "deepseek_v3", "kimi_k2",
-		"lfm2":
+		"lfm2", "granitemoehybrid", "nemotron_h":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h)", raw.ModelType)
 	}
 
 	logitScale, err := resolveC5Fields(&raw)
@@ -263,6 +274,9 @@ func Parse(data []byte) (Llama, error) {
 	if err != nil {
 		return Llama{}, err
 	}
+	if err := normalizeGraniteMoeHybridRaw(&raw); err != nil {
+		return Llama{}, err
+	}
 	hiddenAct, err := resolveHiddenAct(&raw)
 	if err != nil {
 		return Llama{}, err
@@ -271,7 +285,7 @@ func Parse(data []byte) (Llama, error) {
 	if err != nil {
 		return Llama{}, err
 	}
-	if raw.MLPBias {
+	if raw.MLPBias && raw.ModelType != "nemotron_h" {
 		return Llama{}, fmt.Errorf("mlp_bias=true is not implemented")
 	}
 	if raw.Bias != nil && *raw.Bias {
@@ -331,6 +345,10 @@ func Parse(data []byte) (Llama, error) {
 	} else {
 		lnEps = normEps
 	}
+	mamba2Cfg, err := resolveMamba2Config(&raw, rmsEps)
+	if err != nil {
+		return Llama{}, err
+	}
 
 	// Hugging Face defaults: qwen2, qwen2_5_vl, qwen2_moe, and gpt2 carry attention biases;
 	// the other families default to false.
@@ -350,7 +368,7 @@ func Parse(data []byte) (Llama, error) {
 			attnBias = *raw.AttentionBias
 		}
 	}
-	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr" || raw.ModelType == "mixtral" || isGemmaModelType(raw.ModelType) || raw.ModelType == "lfm2") {
+	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr" || raw.ModelType == "mixtral" || isGemmaModelType(raw.ModelType) || raw.ModelType == "lfm2" || raw.ModelType == "nemotron_h") {
 		return Llama{}, fmt.Errorf("attention_bias=true is not implemented for %s", raw.ModelType)
 	}
 	if !attnBias && (raw.ModelType == "qwen2_5_vl" || raw.ModelType == "gpt2") {
@@ -394,6 +412,8 @@ func Parse(data []byte) (Llama, error) {
 		if err != nil {
 			return Llama{}, err
 		}
+	} else if raw.ModelType == "granitemoehybrid" && moeCfg.NumExperts == 0 {
+		denseInter = moeCfg.SharedExpertIntermediate
 	}
 
 	layers, summaryRoPE, queryBeta, queryOrigPos, err := resolveLayers(&raw, headDim, kvHeads, denseInter, layerHeads, isMoE)
@@ -456,7 +476,9 @@ func Parse(data []byte) (Llama, error) {
 		AttnGateAct:             attnGateAct,
 		AttentionSinks:          raw.ModelType == "flint",
 		LearnedPosEmbed:         raw.ModelType == "gpt2",
-		NonGatedMLP:             raw.ModelType == "gpt2",
+		NonGatedMLP:             raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h",
+		MLPBias:                 raw.MLPBias,
+		SingleOpLayers:          raw.ModelType == "nemotron_h",
 		EmbeddingMultiplier:     embMul,
 		AttentionScale:          attnScale,
 		ResidualMultiplier:      residMul,
@@ -479,6 +501,7 @@ func Parse(data []byte) (Llama, error) {
 		MLA:                     mlaCfg,
 		MoE:                     moeCfg,
 		ShortConv:               shortConvCfg,
+		Mamba2:                  mamba2Cfg,
 		Layers:                  layers,
 	}, nil
 }

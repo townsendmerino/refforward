@@ -27,9 +27,16 @@ type decoderMoELayer struct {
 	hasSharedExpert  bool
 	sharedGateWeight weightMatrix
 	sharedUpWeight   weightMatrix
+	sharedUpBias     []float64 // optional bias for non-gated shared MLP (Nemotron-H mlp_bias)
 	sharedDownWeight weightMatrix
+	sharedDownBias   []float64    // optional bias for non-gated shared MLP (Nemotron-H mlp_bias)
 	hasSharedGate    bool         // sigmoid gate on shared expert (Qwen2-MoE)
 	sharedGateProj   weightMatrix // [1, hiddenSize]
+	hasLatent        bool         // optional fc1/fc2 latent bottleneck around routed experts (Nemotron-H)
+	fc1LatentWeight  weightMatrix // [latentSize, hiddenSize]
+	fc1LatentBias    []float64    // optional [latentSize]
+	fc2LatentWeight  weightMatrix // [hiddenSize, latentSize]
+	fc2LatentBias    []float64    // optional [hiddenSize]
 }
 
 // loadDecoderMoELayer loads one sparse MoE FFN layer from store using zero-copy
@@ -95,6 +102,35 @@ func loadDecoderMoELayer(cfg config.Llama, store *safetensors.Store, pfx string)
 		if err := loadSharedExpert(store, pfx+"feed_forward.shared_expert.", hSize, moeCfg.SharedExpertIntermediate, moe); err != nil {
 			return nil, err
 		}
+
+	case "granitemoehybrid":
+		routerName := pfx + "block_sparse_moe.router.weight"
+		if !store.Has(routerName) && store.Has(pfx+"block_sparse_moe.router.layer.weight") {
+			routerName = pfx + "block_sparse_moe.router.layer.weight"
+		}
+		rv, err := viewTensor(store, routerName, nExp, hSize)
+		if err != nil {
+			return nil, err
+		}
+		moe.routerWeight = contigMatrix(rv)
+		guName := pfx + "block_sparse_moe.experts.gate_up_proj"
+		dName := pfx + "block_sparse_moe.experts.down_proj"
+		if !store.Has(guName) && store.Has(pfx+"block_sparse_moe.input_linear.weight") {
+			guName = pfx + "block_sparse_moe.input_linear.weight"
+			dName = pfx + "block_sparse_moe.output_linear.weight"
+		}
+		if err := loadStackedExpertsByName(store, guName, dName, nExp, hSize, inter, moe.experts); err != nil {
+			return nil, err
+		}
+		if err := loadFusedGateUpWidth(store, pfx+"shared_mlp.input_linear.weight", moeCfg.SharedExpertIntermediate, hSize, &moe.sharedGateWeight, &moe.sharedUpWeight); err != nil {
+			return nil, err
+		}
+		sdw, err := viewTensor(store, pfx+"shared_mlp.output_linear.weight", hSize, moeCfg.SharedExpertIntermediate)
+		if err != nil {
+			return nil, err
+		}
+		moe.sharedDownWeight = contigMatrix(sdw)
+		moe.hasSharedExpert = true
 
 	default:
 		// qwen2_moe, qwen3_moe, glm4_moe, flint, laguna.
@@ -168,11 +204,15 @@ func loadDecoderMoELayer(cfg config.Llama, store *safetensors.Store, pfx string)
 // gate_up_proj [nExp, 2*inter, hSize] and down_proj [nExp, hSize, inter] into
 // zero-copy per-expert weight views.
 func loadStackedExperts(store *safetensors.Store, pfx string, nExp, hSize, inter int, dst []decoderExpert) error {
-	guAll, err := viewTensor(store, pfx+"gate_up_proj", nExp, 2*inter, hSize)
+	return loadStackedExpertsByName(store, pfx+"gate_up_proj", pfx+"down_proj", nExp, hSize, inter, dst)
+}
+
+func loadStackedExpertsByName(store *safetensors.Store, guName, dName string, nExp, hSize, inter int, dst []decoderExpert) error {
+	guAll, err := viewTensor(store, guName, nExp, 2*inter, hSize)
 	if err != nil {
 		return err
 	}
-	dAll, err := viewTensor(store, pfx+"down_proj", nExp, hSize, inter)
+	dAll, err := viewTensor(store, dName, nExp, hSize, inter)
 	if err != nil {
 		return err
 	}
@@ -271,6 +311,19 @@ func evalGatedMLP(h [][]float64, gateW, upW, downW weightMatrix, hSize, inter in
 	return linearBatch(mids, downW, nil, hSize, inter)
 }
 
+// evalNonGatedMLP computes down(act(up(h))) with optional biases over every
+// token in h (GPT-2 dense MLP, Nemotron-H dense MLP, shared expert, and routed
+// MoE experts).
+func evalNonGatedMLP(h [][]float64, upW weightMatrix, upB []float64, downW weightMatrix, downB []float64, inDim, inter int, act config.Activation) [][]float64 {
+	mids := linearBatch(h, upW, upB, inter, inDim)
+	for pos := range mids {
+		for i := range inter {
+			mids[pos][i] = applyAct(mids[pos][i], act)
+		}
+	}
+	return linearBatch(mids, downW, downB, inDim, inter)
+}
+
 // moeMLP evaluates one sparse MoE decoder FFN layer:
 //  1. Route tokens via the shared router in forward/moe.go (softmax or sigmoid,
 //     optional logit softcap, optional correction bias, optional group-limited
@@ -303,13 +356,31 @@ func (m *Model) moeMLP(moe *decoderMoELayer, h [][]float64) [][]float64 {
 		groupTopK:            moeCfg.GroupTopK,
 	})
 
-	out := dispatchMoEExperts(h, nExp, topWeights, topExperts, moeCfg.RouterWeightOnInput, func(expertIdx int, expIn [][]float64) [][]float64 {
+	expInput := h
+	expDim := hSize
+	if moe.hasLatent {
+		expDim = moeCfg.LatentSize
+		expInput = linearBatch(h, moe.fc1LatentWeight, moe.fc1LatentBias, expDim, hSize)
+	}
+
+	out := dispatchMoEExperts(expInput, nExp, topWeights, topExperts, moeCfg.RouterWeightOnInput, func(expertIdx int, expIn [][]float64) [][]float64 {
 		exp := moe.experts[expertIdx]
-		return evalGatedMLP(expIn, exp.gateWeight, exp.upWeight, exp.downWeight, hSize, moeCfg.IntermediateSize, m.cfg.HiddenAct)
+		if m.cfg.NonGatedMLP {
+			return evalNonGatedMLP(expIn, exp.upWeight, nil, exp.downWeight, nil, expDim, moeCfg.IntermediateSize, m.cfg.HiddenAct)
+		}
+		return evalGatedMLP(expIn, exp.gateWeight, exp.upWeight, exp.downWeight, expDim, moeCfg.IntermediateSize, m.cfg.HiddenAct)
 	})
+	if moe.hasLatent {
+		out = linearBatch(out, moe.fc2LatentWeight, moe.fc2LatentBias, hSize, expDim)
+	}
 
 	if moe.hasSharedExpert {
-		sharedOut := evalGatedMLP(h, moe.sharedGateWeight, moe.sharedUpWeight, moe.sharedDownWeight, hSize, moeCfg.SharedExpertIntermediate, m.cfg.HiddenAct)
+		var sharedOut [][]float64
+		if m.cfg.NonGatedMLP {
+			sharedOut = evalNonGatedMLP(h, moe.sharedUpWeight, moe.sharedUpBias, moe.sharedDownWeight, moe.sharedDownBias, hSize, moeCfg.SharedExpertIntermediate, m.cfg.HiddenAct)
+		} else {
+			sharedOut = evalGatedMLP(h, moe.sharedGateWeight, moe.sharedUpWeight, moe.sharedDownWeight, hSize, moeCfg.SharedExpertIntermediate, m.cfg.HiddenAct)
+		}
 		if moe.hasSharedGate {
 			gateScores := linearBatch(h, moe.sharedGateProj, nil, 1, hSize)
 			for pos := range sharedOut {

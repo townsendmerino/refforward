@@ -144,10 +144,16 @@ func routeTokens(routerLogits [][]float64, spec moeRouterSpec) (topWeights [][]f
 		}
 
 		if spec.topKBeforeActivation {
-			// Llama 4: top-k on raw logits, then sigmoid on the selected entries.
+			// Select top-k on raw logits, then apply router activation (sigmoid for
+			// Llama 4, softmax for GraniteMoeHybrid).
 			vals, idx := selectTopK(logits, spec.topK, 0)
-			for s, v := range vals {
-				vals[s] = sigmoid(v)
+			switch spec.router {
+			case config.RouterSoftmax:
+				softmaxInPlace(vals)
+			case config.RouterSigmoid:
+				for s, v := range vals {
+					vals[s] = sigmoid(v)
+				}
 			}
 			topWeights[pos] = vals
 			topExperts[pos] = idx

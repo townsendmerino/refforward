@@ -18,8 +18,10 @@
 // (implemented with synthetic tests, not yet anchored), qwen3_moe, glm4_moe,
 // flint, llama4 (text), and laguna, Multi-head Latent Attention (MLA)
 // decoders deepseek_v2 (implemented with synthetic tests, not yet anchored),
-// deepseek_v3, and kimi_k2, plus the hybrid short-convolution + attention
-// decoder lfm2. Family differences map
+// deepseek_v3, and kimi_k2, plus hybrid decoders lfm2 (short-convolution +
+// attention), granitemoehybrid (Mamba-2 + attention + MoE/shared MLP), and
+// nemotron_h (single-op Mamba-2 / NoPE attention / non-gated relu^2 MLP & MoE).
+// Family differences map
 // onto shared, named mechanisms on llamaLayer: fused, grouped, or zero-copy
 // transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr, gpt2, llama4),
 // learned absolute position embeddings (gpt2), sqrt(hidden) embedding scaling
@@ -30,7 +32,12 @@
 // pairwise, V3/Kimi rope_interleave pair-to-half-split, or NeoX), separate
 // v_head_dim, and YaRN mscale_all_dim attention scaling (deepseek_v2,
 // deepseek_v3, kimi_k2), per-layer depthwise causal short convolution
-// interleaved with full GQA attention (lfm2),
+// interleaved with full GQA attention (lfm2), per-layer Mamba-2 selective state
+// space mixers (causal depthwise conv1d + SiLU, sequential float64 scan with
+// A_log/D/dt_bias/time_step_limit/n_groups, whole-vector or grouped gated
+// RMSNorm) interleaved with attention, MLP, or MoE blocks (granitemoehybrid,
+// nemotron_h), single-op-per-block layout with non-gated relu^2 dense/MoE FFN
+// and optional MoE latent projections (nemotron_h),
 // per-layer sliding-window and chunked causal masks (mistral, ministral3, olmo3,
 // smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2, mixtral, qwen2_moe, qwen3_moe,
 // flint, llama4, laguna, gemma2, gemma3, gemma4), learned per-head attention
@@ -101,9 +108,11 @@ type llamaLayer struct {
 	upBias             []float64    // optional bias for up/c_fc (GPT-2)
 	downWeight         weightMatrix
 	downBias           []float64        // optional bias for down/c_proj (GPT-2)
-	moe                *decoderMoELayer // non-nil on C3/C7 sparse MoE layers
+	moe                *decoderMoELayer // non-nil on C3/C7/C8 sparse MoE layers
 	mla                *mlaLayer        // non-nil on C7 MLA layers (DeepSeek V2/V3, Kimi K2)
 	shortConv          *shortConvLayer  // non-nil on C8 LFM2 short-convolution layers
+	mamba2             *mamba2Layer     // non-nil on C8 Mamba-2 SSM layers (GraniteMoeHybrid, Nemotron-H)
+	isMLPOnly          bool             // true on Nemotron-H dense MLP single-op layers
 	gemma4MoE          *gemma4MoEBlock  // non-nil on Gemma 4 parallel dense+MoE layers
 	ple                *gemmaPLELayer   // non-nil on Gemma 4 E-model PLE layers
 	layerScalar        float64          // Gemma 4 per-layer output multiplier
@@ -293,7 +302,21 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 			srcK = savedK[layer.kvShareSource]
 			srcV = savedV[layer.kvShareSource]
 		}
-		if m.cfg.NormPlacement == config.NormParallel {
+		if m.cfg.SingleOpLayers {
+			// Single-op-per-block layout (Nemotron-H): each layer runs one pre-norm
+			// and one operator (Mamba-2, NoPE attention, dense MLP, or MoE) + residual.
+			h := m.normIf(x, layer.attnPreNorm, nil)
+			var opOut [][]float64
+			switch {
+			case layer.mamba2 != nil:
+				opOut = evalMamba2(layer.mamba2, h, m.cfg.HiddenSize)
+			case layer.moe != nil || layer.isMLPOnly:
+				opOut = m.mlp(layer, h)
+			default:
+				opOut, _, _ = m.attention(layer, h, positions, nil, nil)
+			}
+			addScaled(x, opOut, m.cfg.ResidualMultiplier)
+		} else if m.cfg.NormPlacement == config.NormParallel {
 			// Parallel attention + MLP sharing one input_layernorm (Cohere, Cohere2):
 			// hidden = residual + attn(norm(residual)) + mlp(norm(residual)).
 			h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
@@ -306,6 +329,8 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 			h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
 			if layer.shortConv != nil {
 				opOut = evalShortConv(layer.shortConv, h, m.cfg.HiddenSize)
+			} else if layer.mamba2 != nil {
+				opOut = evalMamba2(layer.mamba2, h, m.cfg.HiddenSize)
 			} else {
 				opOut, ks, vs = m.attention(layer, h, positions, srcK, srcV)
 			}
@@ -537,13 +562,7 @@ func (m *Model) mlp(layer *llamaLayer, h [][]float64) [][]float64 {
 		inter = m.cfg.IntermediateSize
 	}
 	if m.cfg.NonGatedMLP {
-		mids := linearBatch(h, layer.upWeight, layer.upBias, inter, m.cfg.HiddenSize)
-		for pos := range mids {
-			for i := range inter {
-				mids[pos][i] = applyAct(mids[pos][i], m.cfg.HiddenAct)
-			}
-		}
-		return linearBatch(mids, layer.downWeight, layer.downBias, m.cfg.HiddenSize, inter)
+		return evalNonGatedMLP(h, layer.upWeight, layer.upBias, layer.downWeight, layer.downBias, m.cfg.HiddenSize, inter, m.cfg.HiddenAct)
 	}
 	return evalGatedMLP(h, layer.gateWeight, layer.upWeight, layer.downWeight, m.cfg.HiddenSize, inter, m.cfg.HiddenAct)
 }

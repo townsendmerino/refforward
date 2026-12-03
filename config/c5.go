@@ -75,8 +75,8 @@ func rejectGPT2OnlyFields(raw *rawLlamaConfig) error {
 		return fmt.Errorf("n_positions is only implemented for gpt2, not %q", raw.ModelType)
 	case raw.NInner != nil:
 		return fmt.Errorf("n_inner is only implemented for gpt2, not %q", raw.ModelType)
-	case raw.LayerNormEpsilon != nil:
-		return fmt.Errorf("layer_norm_epsilon is only implemented for gpt2, not %q", raw.ModelType)
+	case raw.LayerNormEpsilon != nil && raw.ModelType != "nemotron_h":
+		return fmt.Errorf("layer_norm_epsilon is only implemented for gpt2 and nemotron_h, not %q", raw.ModelType)
 	case raw.ActivationFunction != "":
 		return fmt.Errorf("activation_function is only implemented for gpt2, not %q", raw.ModelType)
 	case raw.ScaleAttnWeights != nil:
@@ -216,6 +216,22 @@ func resolveNormKindAndEps(raw *rawLlamaConfig) (NormKind, float64, error) {
 		}
 		if math.IsNaN(eps) || math.IsInf(eps, 0) || eps <= 0 {
 			return 0, 0, fmt.Errorf("norm_eps must be positive, got %g", eps)
+		}
+		return NormRMS, eps, nil
+
+	case "nemotron_h":
+		eps := 1e-5
+		if raw.LayerNormEpsilon != nil {
+			eps = *raw.LayerNormEpsilon
+		}
+		if raw.RMSNormEps != nil {
+			if raw.LayerNormEpsilon != nil && *raw.RMSNormEps != eps {
+				return 0, 0, fmt.Errorf("conflicting layer_norm_epsilon (%g) and rms_norm_eps (%g) for nemotron_h", eps, *raw.RMSNormEps)
+			}
+			eps = *raw.RMSNormEps
+		}
+		if math.IsNaN(eps) || math.IsInf(eps, 0) || eps <= 0 {
+			return 0, 0, fmt.Errorf("layer_norm_epsilon must be positive, got %g", eps)
 		}
 		return NormRMS, eps, nil
 

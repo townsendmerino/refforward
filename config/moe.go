@@ -40,7 +40,8 @@ const (
 type MoEConfig struct {
 	NumExperts               int
 	NumExpertsPerTok         int
-	IntermediateSize         int // per-expert SwiGLU intermediate size
+	IntermediateSize         int // per-expert MLP intermediate size
+	LatentSize               int // > 0 enables Nemotron-H fc1/fc2 MoE latent bottleneck
 	Router                   RouterKind
 	NormTopKProb             bool    // renormalize selected top-k weights to sum to 1
 	NormTopKEps              float64 // denominator epsilon for top-k renormalization (1e-20 for glm4_moe)
@@ -59,7 +60,7 @@ type MoEConfig struct {
 func isMoEModelType(modelType string) bool {
 	switch modelType {
 	case "mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna",
-		"deepseek_v2", "deepseek_v3", "kimi_k2":
+		"deepseek_v2", "deepseek_v3", "kimi_k2", "granitemoehybrid", "nemotron_h":
 		return true
 	default:
 		return false
@@ -105,6 +106,10 @@ func resolveMoEConfig(raw *rawLlamaConfig) (MoEConfig, []bool, error) {
 		return resolveDeepSeekV2MoE(raw, isMoE)
 	case "deepseek_v3", "kimi_k2":
 		return resolveDeepSeekV3MoE(raw, isMoE)
+	case "granitemoehybrid":
+		return resolveGraniteMoeHybridMoE(raw, isMoE)
+	case "nemotron_h":
+		return resolveNemotronHMoE(raw, isMoE)
 	default:
 		return MoEConfig{}, nil, fmt.Errorf("unsupported MoE model_type %q", raw.ModelType)
 	}

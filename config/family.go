@@ -62,6 +62,16 @@ func resolveHiddenAct(raw *rawLlamaConfig) (Activation, error) {
 		default:
 			return 0, fmt.Errorf("unsupported hidden_activation %q for %s (only gelu_pytorch_tanh and gelu are implemented)", act, raw.ModelType)
 		}
+	case "nemotron_h":
+		if raw.HiddenAct != "" {
+			return 0, fmt.Errorf("hidden_act=%q is not used by nemotron_h (use mlp_hidden_act)", raw.HiddenAct)
+		}
+		switch raw.MLPHiddenAct {
+		case "", "relu2":
+			return ActReLU2, nil
+		default:
+			return 0, fmt.Errorf("unsupported mlp_hidden_act %q for nemotron_h (only relu2 is implemented)", raw.MLPHiddenAct)
+		}
 	default:
 		if raw.HiddenAct != "" && raw.HiddenAct != "silu" {
 			return 0, fmt.Errorf("unsupported hidden_act %q (only silu is implemented)", raw.HiddenAct)
@@ -111,18 +121,18 @@ func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
 // 1/sqrt(head_dim)). For other families it returns attnScale 0, which Parse replaces
 // with the standard scale, and rejects any multiplier the config sets.
 func resolveGraniteScalars(raw *rawLlamaConfig) (embMul, attnScale, residMul, logitsScale float64, err error) {
-	if raw.ModelType != "granite" {
+	if raw.ModelType != "granite" && raw.ModelType != "granitemoehybrid" {
 		if raw.EmbeddingMultiplier != nil {
-			return 0, 0, 0, 0, fmt.Errorf("embedding_multiplier is only implemented for granite, not %q", raw.ModelType)
+			return 0, 0, 0, 0, fmt.Errorf("embedding_multiplier is only implemented for granite and granitemoehybrid, not %q", raw.ModelType)
 		}
 		if raw.AttentionMultiplier != nil {
-			return 0, 0, 0, 0, fmt.Errorf("attention_multiplier is only implemented for granite, not %q", raw.ModelType)
+			return 0, 0, 0, 0, fmt.Errorf("attention_multiplier is only implemented for granite and granitemoehybrid, not %q", raw.ModelType)
 		}
 		if raw.ResidualMultiplier != nil {
-			return 0, 0, 0, 0, fmt.Errorf("residual_multiplier is only implemented for granite, not %q", raw.ModelType)
+			return 0, 0, 0, 0, fmt.Errorf("residual_multiplier is only implemented for granite and granitemoehybrid, not %q", raw.ModelType)
 		}
 		if raw.LogitsScaling != nil {
-			return 0, 0, 0, 0, fmt.Errorf("logits_scaling is only implemented for granite, not %q", raw.ModelType)
+			return 0, 0, 0, 0, fmt.Errorf("logits_scaling is only implemented for granite and granitemoehybrid, not %q", raw.ModelType)
 		}
 		return 1.0, 0, 1.0, 1.0, nil
 	}

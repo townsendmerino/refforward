@@ -315,6 +315,15 @@ func geluNew(x float64) float64 {
 	return 0.5 * x * (1.0 + fmath.Tanh(inner))
 }
 
+// relu2 is squared ReLU: max(0, x)^2, matching HF's ACT2FN["relu2"]
+// (ReLUSquaredActivation, used by Nemotron-H MLPs and MoE experts).
+func relu2(x float64) float64 {
+	if x <= 0 {
+		return 0
+	}
+	return x * x
+}
+
 // applyAct evaluates the configured MLP activation function at x.
 func applyAct(x float64, act config.Activation) float64 {
 	switch act {
@@ -322,6 +331,8 @@ func applyAct(x float64, act config.Activation) float64 {
 		return gelu(x)
 	case config.ActGELUNew:
 		return geluNew(x)
+	case config.ActReLU2:
+		return relu2(x)
 	default:
 		return silu(x)
 	}

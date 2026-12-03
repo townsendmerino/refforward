@@ -249,6 +249,27 @@ func resolveMoELayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) (layerT
 				windows[i] = sw
 			}
 		}
+
+	case "granitemoehybrid":
+		lt, err := resolveGraniteMoeHybridLayerTypes(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		copy(layerTypes, lt)
+		wantRoPE := raw.PositionEmbeddingType != nil && *raw.PositionEmbeddingType == "rope"
+		for i, t := range layerTypes {
+			useRoPE[i] = wantRoPE && t == "full_attention"
+		}
+
+	case "nemotron_h":
+		lt, err := resolveNemotronHBlockTypes(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		copy(layerTypes, lt)
+		for i := range useRoPE {
+			useRoPE[i] = false
+		}
 	}
 
 	return layerTypes, windows, chunks, nil

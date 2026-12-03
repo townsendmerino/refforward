@@ -139,6 +139,37 @@ type rawLlamaConfig struct {
 	FullAttnIdxs          []int            `json:"full_attn_idxs"`
 	BlockFFDim            *int             `json:"block_ff_dim"`
 	TieEmbedding          *bool            `json:"tie_embedding"`
+
+	// C8 Mamba-2 hybrid fields (granitemoehybrid and nemotron_h).
+	PositionEmbeddingType           *string         `json:"position_embedding_type"`
+	LayersBlockType                 []string        `json:"layers_block_type"`
+	SharedIntermediateSize          *int            `json:"shared_intermediate_size"`
+	MambaNHeads                     *int            `json:"mamba_n_heads"`
+	MambaNGroups                    *int            `json:"mamba_n_groups"`
+	MambaDState                     *int            `json:"mamba_d_state"`
+	MambaDHead                      json.RawMessage `json:"mamba_d_head"`
+	MambaDConv                      *int            `json:"mamba_d_conv"`
+	MambaExpand                     *int            `json:"mamba_expand"`
+	MambaChunkSize                  *int            `json:"mamba_chunk_size"`
+	MambaConvBias                   *bool           `json:"mamba_conv_bias"`
+	MambaProjBias                   *bool           `json:"mamba_proj_bias"`
+	TimeStepLimit                   json.RawMessage `json:"time_step_limit"`
+	TimeStepMin                     *float64        `json:"time_step_min"`
+	HybridOverridePattern           string          `json:"hybrid_override_pattern"`
+	AttentionHeadDim                *int            `json:"attention_head_dim"`
+	MLPHiddenAct                    string          `json:"mlp_hidden_act"`
+	MambaHiddenAct                  string          `json:"mamba_hidden_act"`
+	MambaNumHeads                   *int            `json:"mamba_num_heads"`
+	MambaHeadDim                    *int            `json:"mamba_head_dim"`
+	SSMStateSize                    *int            `json:"ssm_state_size"`
+	NGroups                         *int            `json:"n_groups"`
+	ConvKernel                      *int            `json:"conv_kernel"`
+	Expand                          *int            `json:"expand"`
+	ChunkSize                       *int            `json:"chunk_size"`
+	UseConvBias                     *bool           `json:"use_conv_bias"`
+	UseBias                         *bool           `json:"use_bias"`
+	MoESharedExpertIntermediateSize *int            `json:"moe_shared_expert_intermediate_size"`
+	MoELatentSize                   *int            `json:"moe_latent_size"`
 }
 
 // rawRopeCfg is a single rope_scaling / rope_parameters object.
