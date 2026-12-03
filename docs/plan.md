@@ -65,6 +65,14 @@ per architecture.
   `naive_recurrent_kda`; Mamba-2, DeltaNet, looped ahead), and vision / audio towers. Each family ships with its own HF anchor golden.
   `pixtral` tower & projector, `lfm2_vl` projector, `qwen2_5_vl` tower, `qwen3_vl` / `qwen3_5`
   tower, `glm_ocr` tower, and `gemma4` vision tower & multimodal embedder — done and anchored), and audio towers. Each family ships with its own HF anchor golden.
+  (`lfm2` short-convolution + attention — done and anchored; Mamba-2, DeltaNet, KDA, looped
+  ahead), vision towers, and C10 audio encoders / ASR (package `audio`: `whisper`
+  encoder, decoder, and greedy continuation; `voxtral` audio encoder and multimodal
+  projector; `qwen3_asr` audio encoder and multimodal projector; and `gemma4_audio`
+  conformer audio tower and multimodal embedder — done, anchored on `whisper-tiny-rand`,
+  `qwen3asr-tiny`, and `gemma4-audio-tiny`, with `voxtral-tiny` verified against HF
+  float64 outside the suite because its golden stores raw PCM rather than log-mel
+  features; e2e VL composition ahead). Each family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.

@@ -251,3 +251,73 @@ and `forward/kda.go` had no survivors, and the other survivors were `<` versus `
 ### Gemma 4 vision options with no committed golden and `gemma4-vision-tiny` bar
 
 `gemma4-vision-tiny` (`pin_gemma4_vision.py`) scales `pooled` (`last_hidden_state`) by `sqrt(hidden_size)` (`sqrt(32) = 5.657`), giving `pooled` magnitudes up to 30.16 (while `projected`, after `Gemma4MultimodalEmbedder`'s weightless RMSNorm, stays within `1.52` and meets the `1e-5` bar at `4.262e-7`). Its committed float32 golden differs from HF `Gemma4VisionModel` (transformers 5.16.1) run in float64 by `1.139e-5` on `pooled` (and a float32 HF run differs by `1.144e-5`), matching refforward's `1.139e-5` distance from the golden; refforward agrees with HF float64 to `1.1e-14` on `pooled` and `4.4e-16` on `projected`. Other options not covered by `gemma4-vision-tiny` (`standardize=true` with `std_bias`/`std_scale`, `use_clipped_linears=false`, GQA with `num_key_value_heads < num_attention_heads`, `qDim != hidden_size`, padding patches `(-1, -1)` masked in attention and stripped after pooling, `pooling_kernel_size=2`, `hidden_activation` `"silu"` / `"gelu"`, tower-only checkpoints without `embed_vision`) have synthetic tests and were compared once outside the test suite with HF `Gemma4VisionModel` and `Gemma4MultimodalEmbedder` (transformers 5.16.1) run in float64 on 3 random models; all agree with refforward to `8.4e-15` on `pooled` and `5.2e-15` on `projected`.
+## Audio goldens (from goinfer, package `audio`)
+
+| golden in `testdata/` | script | goinfer commit |
+|---|---|---|
+| `whisper-tiny-rand/golden.zip` (+ `whisper-tiny-rand/`) | `scripts/pin_whisper_tiny.py` | `c14d53cef` |
+| `whisper-tiny-rand/dec_golden.zip` (uses `whisper-tiny-rand/`) | `scripts/pin_whisper_decoder_tiny.py` | `c14d53cef` |
+| `voxtral-tiny/` (checkpoint + `golden.zip`; see note below) | `scripts/pin_voxtral_tiny.py` | `c14d53cef` |
+| `qwen3asr-tiny/golden.zip` (+ `qwen3asr-tiny/`) | `scripts/pin_qwen3asr_tiny.py` | `c14d53cef` |
+| `gemma4-audio-tiny/golden.json.gz` (+ `gemma4-audio-tiny/`) | `scripts/pin_gemma4_audio_tiny.py` | `c14d53cef` |
+
+### Whisper (`whisper-tiny-rand`) float32 golden noise and HF float64 comparison
+
+`whisper-tiny-rand/golden.zip` and `dec_golden.zip` hold float32 tensors generated with high
+attention projection gains (`gain=5.0` on `q_proj`/`k_proj`, `gain=3.0` on `conv`/`fc1`) over
+1,500 encoder frames. Checked against HF transformers 5.16.1 run in float64 on the committed
+weights:
+
+| compared | `clip6s5` enc | `clip25s` enc | `clip6s5` dec | `clip25s` dec |
+|---|---|---|---|---|
+| HF float64 vs golden | `1.909e-5` | `1.159e-4` | `2.590e-5` | `2.478e-5` |
+| refforward vs golden | `1.909e-5` | `1.159e-4` | `2.590e-5` | `2.478e-5` |
+| refforward vs HF float64 | `2.665e-14` | `5.773e-14` | `5.329e-14` | `4.019e-14` |
+
+Cosine similarity against the goldens is >= `0.999999999997` on all four tensors, and all 12
+greedy continuation IDs match identically (both from golden encoder outputs and end-to-end from
+log-mel inputs). Eight additional random small Whisper configs (untied `proj_out`, `gelu_new`,
+`quick_gelu`, `silu`, `relu`, `scale_embedding=true`, asymmetric encoder/decoder layers and
+heads) were also compared once outside the test suite against HF transformers 5.16.1 in
+float64; worst max abs diff is `4.330e-15` (encoder) and `8.882e-15` (decoder).
+
+### Voxtral (`voxtral-tiny`) and HF float64 comparison
+
+`voxtral-tiny/golden.zip` stores raw 16-bit PCM clips (`clip6s.pcm16`, `clip35s.pcm16`) rather
+than log-mel features, so it is not anchored directly inside `go test` (refforward has no mel
+feature extractor). Outside the test suite, extracting features with HF's
+`WhisperFeatureExtractor(feature_size=128)` and running transformers 5.16.1 in float64 gives:
+
+- `voxtral-tiny/clip6s`: refforward vs HF float64 `1.039e-13`; vs `golden.zip` embeds cosine
+  `0.999999999972`, max abs diff `5.531e-4` (identical to HF float64 vs golden, `5.531e-4`).
+- `voxtral-tiny/clip35s` (2 windows, 750 tokens): refforward vs HF float64 `2.904e-13`; vs
+  `golden.zip` embeds cosine `0.999999999953`, max abs diff `5.413e-4` (identical to HF
+  float64 vs golden, `5.413e-4`).
+- Four additional random small configs (multi-window stacking ratios 1/2/4, `gelu`, `silu`,
+  `gelu_new`, `quick_gelu`, `relu`): worst max abs diff vs HF float64 is `7.105e-15`.
+
+### Qwen3-ASR (`qwen3asr-tiny`) HF float64 comparison
+
+All three clips in `qwen3asr-tiny/golden.zip` (`clip2s`, `clip5s3`, `clip7s`) pass both the
+`0.99999` cosine and `1e-5` max abs diff bars on both encoder hidden states (`tower`, worst
+`1.836e-6`) and multimodal projector outputs (`out`, worst `5.448e-6`). Compared once outside
+the test suite against HF transformers 5.16.1 run in float64 (with `torch.float32` softmax and
+sinusoid casts raised to float64), `qwen3asr-tiny` and five additional random small configs
+(`n_window_infer` 100/200/400, partial padding, trailing zero chunk, odd mel bins, `gelu_new`,
+`silu`, `relu`) agree to `3.664e-15` (tower) and `1.066e-14` (projector).
+
+### Gemma 4 audio (`gemma4-audio-tiny`) HF float64 comparison
+
+All five recorded stages in `gemma4-audio-tiny/golden.json.gz` (`sub`, `block0`, `block1`,
+`tower`, and `embed`) pass both the `0.99999` cosine and `1e-5` max abs diff bars (cosine
+`1.000000000000` on every stage; max abs diff `1.198e-6` `sub`, `2.911e-6` `block0`,
+`2.752e-6` `block1`, `3.133e-7` `tower`, `1.200e-6` `embed`, matching HF float64 vs the
+float32 golden). Compared once outside the test suite against HF transformers 5.19.0 run in
+float64 (default dtype float64 with `torch.float32` softmax and `.float()` casts raised to
+float64), `gemma4-audio-tiny` agrees to `6.217e-15` across all stages (`4.996e-16` on `tower`,
+`2.415e-15` on `embed`), and eight additional random small configs (`use_clipped_linears`
+true/false, `attention_context_right > 0`, `conv_kernel_size` 1/5/7, `residual_weight=1.0`,
+`hidden_act` `relu`/`gelu_pytorch_tanh`, `attention_logit_cap=0.5`, `rms_norm_eps=1e-2`,
+`gradient_clipping=0.15`, padded attention mask with lookahead, row-wrapping `_rel_shift`,
+`per_dim_scale > 20`, and `attention_invalid_logits_value=-5.0`) agree to `8.988e-12`
+(`8.882e-15` without the `0.15` gradient-clipping conditioning case).
