@@ -168,6 +168,13 @@ decoupled `head_dim`, ungated MLA with `top_k=1` and `short_conv_kernel_size=5` 
 `layer_group_size=1`) were also compared once against `pin_bailing_hybrid_tiny.py` with its float32 casts raised to
 float64; all 4 agree with refforward to 1.6e-15 on the last-token logits.
 
+### Code the anchors do not reach
+
+A mutation check of the new vision, heads and Kimi Delta Attention code (flip one operator per line, run the tests) left these
+unnoticed: the sign of the padded-position embedding add and a normalizer sum in `vision/siglip2.go` (padded rows are not compared
+by the goldens), and the option-count range in `heads/jev.go`. Everything else flipped was caught: `vision/ops.go`, both projectors
+and `forward/kda.go` had no survivors, and the other survivors were `<` versus `<=` on lengths and ids.
+
 ## Encoder goldens (from aikit, in `testdata/aikit/`)
 
 | golden | script | aikit commit |
