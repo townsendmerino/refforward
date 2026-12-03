@@ -19,9 +19,10 @@
 // flint, llama4 (text), and laguna, Multi-head Latent Attention (MLA)
 // decoders deepseek_v2 (implemented with synthetic tests, not yet anchored),
 // deepseek_v3, and kimi_k2, plus hybrid decoders lfm2 (short-convolution +
-// attention), granitemoehybrid (Mamba-2 + attention + MoE/shared MLP), and
-// nemotron_h (single-op Mamba-2 / NoPE attention / non-gated relu^2 MLP & MoE).
-// Family differences map
+// attention), granitemoehybrid (Mamba-2 + attention + MoE/shared MLP),
+// nemotron_h (single-op Mamba-2 / NoPE attention / non-gated relu^2 MLP & MoE),
+// and qwen3_next, qwen3_5 (text), qwen3_5_moe (text) and olmo_hybrid (Gated DeltaNet +
+// attention). Family differences map
 // onto shared, named mechanisms on llamaLayer: fused, grouped, or zero-copy
 // transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr, gpt2, llama4),
 // learned absolute position embeddings (gpt2), sqrt(hidden) embedding scaling
@@ -38,27 +39,33 @@
 // RMSNorm) interleaved with attention, MLP, or MoE blocks (granitemoehybrid,
 // nemotron_h), single-op-per-block layout with non-gated relu^2 dense/MoE FFN
 // and optional MoE latent projections (nemotron_h),
+// interleaved with full GQA attention (lfm2), per-layer Gated DeltaNet linear
+// attention (depthwise causal conv1d + SiLU, grouped value heads, L2 Q/K norm,
+// optional negative-eigenvalue write-gate scaling, sequential gated delta-rule
+// recurrence, and per-head gated RMSNorm) interleaved with full GQA attention
+// (qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid),
 // per-layer sliding-window and chunked causal masks (mistral, ministral3, olmo3,
 // smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2, mixtral, qwen2_moe, qwen3_moe,
 // flint, llama4, laguna, gemma2, gemma3, gemma4), learned per-head attention
 // sinks (flint), per-layer RoPE on/off (smollm3, cohere2, flint, llama4 NoPE;
-// gpt2), per-layer dual RoPE thetas (gemma3, gemma4), partial RoPE on a prefix
-// of head_dim (spark2_5, glm_ocr, glm4_moe, laguna) and proportional partial
+// olmo_hybrid NoPE when rope_theta is null; gpt2), per-layer dual RoPE thetas (gemma3, gemma4), partial RoPE on a prefix
+// of head_dim (spark2_5, glm_ocr, glm4_moe, laguna, qwen3_next, qwen3_5, qwen3_5_moe) and proportional partial
 // RoPE over full head_dim (gemma4), YaRN inverse frequencies and attention
 // scaling (ministral3, olmo3, laguna, deepseek_v2, deepseek_v3, kimi_k2),
 // GPT-J/complex pairwise RoPE (cohere,
 // cohere2, llama4, deepseek_v2) and three-stream M-RoPE in chunked (qwen2_5_vl),
 // interleaved
-// (qwen3_vl), and pairwise (glm_ocr) layouts, per-head (qwen3, qwen3_vl,
-// qwen3_moe, glm4_moe, flint, laguna, gemma3, gemma4, lfm2), whole-vector (olmo3),
+// (qwen3_vl, qwen3_5, qwen3_5_moe), and pairwise (glm_ocr) layouts, per-head (qwen3, qwen3_vl,
+// qwen3_moe, glm4_moe, flint, laguna, gemma3, gemma4, lfm2, qwen3_next, qwen3_5, qwen3_5_moe), whole-vector (olmo3, olmo_hybrid),
 // and post-RoPE parameter-free L2 (llama4) QK-norm, weightless per-head V-norm
 // and K=V global attention (gemma4), cross-layer KV sharing (gemma4 E-models),
-// RMSNorm vs add-one RMSNorm (gemma, gemma2, gemma3) vs LayerNorm with bias
-// (gpt2) or bias-free LayerNorm (cohere, cohere2), post-only (olmo3), 4-norm
+// RMSNorm vs add-one RMSNorm (gemma, gemma2, gemma3, qwen3_next, qwen3_5, qwen3_5_moe) vs LayerNorm with bias
+// (gpt2) or bias-free LayerNorm (cohere, cohere2), post-only (olmo3, olmo_hybrid
+// full-attention layers), 4-norm
 // sandwich (glm_ocr, gemma2, gemma3, gemma4), and parallel attn+MLP (cohere,
 // cohere2) norm placement, attention and final logit softcapping (gemma2,
 // gemma4), query_pre_attn_scalar scaling (gemma2, gemma3), per-head sigmoid
-// (spark2_5) and per-head/per-element softplus (laguna) attention output gating,
+// (spark2_5), per-element fused-Q sigmoid (qwen3_next, qwen3_5, qwen3_5_moe), and per-head/per-element softplus (laguna) attention output gating,
 // exact-erf GeGLU (spark2_5), tanh-approximate GeGLU (gemma, gemma2, gemma3,
 // gemma4), and non-gated tanh-GELU MLP (gpt2), sparse MoE FFN with shared
 // routing/dispatch (softmax or sigmoid top-k, optional renormalization, logit
@@ -94,7 +101,8 @@ type llamaLayer struct {
 	vBias              []float64
 	oWeight            weightMatrix
 	oBias              []float64
-	attnGateWeight     weightMatrix       // attention output gate (Spark 2.5 / Laguna g_proj)
+	attnGateWeight     weightMatrix       // attention output gate (Spark 2.5 / Laguna g_proj, Qwen3-Next fused q_proj)
+	attnGateBias       []float64          // optional attention output gate bias (Qwen3-Next when attention_bias=true)
 	attnGateAct        config.AttnGateAct // AttnGateNone when unused
 	attnGatePerElement bool               // true for Laguna per-element gating ([qDim, hidden])
 	attnSinks          []float64          // optional per-head learned softmax sink logits (Flint)
@@ -107,15 +115,16 @@ type llamaLayer struct {
 	upWeight           weightMatrix // up_proj for gated MLP, or c_fc for non-gated MLP (GPT-2)
 	upBias             []float64    // optional bias for up/c_fc (GPT-2)
 	downWeight         weightMatrix
-	downBias           []float64        // optional bias for down/c_proj (GPT-2)
-	moe                *decoderMoELayer // non-nil on C3/C7/C8 sparse MoE layers
-	mla                *mlaLayer        // non-nil on C7 MLA layers (DeepSeek V2/V3, Kimi K2)
-	shortConv          *shortConvLayer  // non-nil on C8 LFM2 short-convolution layers
-	mamba2             *mamba2Layer     // non-nil on C8 Mamba-2 SSM layers (GraniteMoeHybrid, Nemotron-H)
-	isMLPOnly          bool             // true on Nemotron-H dense MLP single-op layers
-	gemma4MoE          *gemma4MoEBlock  // non-nil on Gemma 4 parallel dense+MoE layers
-	ple                *gemmaPLELayer   // non-nil on Gemma 4 E-model PLE layers
-	layerScalar        float64          // Gemma 4 per-layer output multiplier
+	downBias           []float64           // optional bias for down/c_proj (GPT-2)
+	moe                *decoderMoELayer    // non-nil on C3/C7/C8 sparse MoE layers
+	mla                *mlaLayer           // non-nil on C7 MLA layers (DeepSeek V2/V3, Kimi K2)
+	shortConv          *shortConvLayer     // non-nil on C8 LFM2 short-convolution layers
+	mamba2             *mamba2Layer        // non-nil on C8 Mamba-2 SSM layers (GraniteMoeHybrid, Nemotron-H)
+	deltaNet           *gatedDeltaNetLayer // non-nil on C8 Gated DeltaNet linear-attention layers
+	isMLPOnly          bool                // true on Nemotron-H dense MLP single-op layers
+	gemma4MoE          *gemma4MoEBlock     // non-nil on Gemma 4 parallel dense+MoE layers
+	ple                *gemmaPLELayer      // non-nil on Gemma 4 E-model PLE layers
+	layerScalar        float64             // Gemma 4 per-layer output multiplier
 
 	numHeads         int                // per-layer query head count (Laguna supports varying head counts)
 	numKVHeads       int                // per-layer KV head count (Gemma 4 global layers)
@@ -331,6 +340,8 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 				opOut = evalShortConv(layer.shortConv, h, m.cfg.HiddenSize)
 			} else if layer.mamba2 != nil {
 				opOut = evalMamba2(layer.mamba2, h, m.cfg.HiddenSize)
+			} else if layer.deltaNet != nil {
+				opOut = evalGatedDeltaNet(layer.deltaNet, h, m.cfg.HiddenSize, m.cfg.HiddenAct)
 			} else {
 				opOut, ks, vs = m.attention(layer, h, positions, srcK, srcV)
 			}
@@ -544,7 +555,7 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, 
 		},
 	})
 	if layer.attnGateAct != config.AttnGateNone {
-		applyAttnOutputGate(attnOuts, h, layer.attnGateWeight, layer.attnGateAct, layer.attnGatePerElement, nHeads, headDim, hSize)
+		applyAttnOutputGate(attnOuts, h, layer.attnGateWeight, layer.attnGateBias, layer.attnGateAct, layer.attnGatePerElement, nHeads, headDim, hSize)
 	}
 	return linearBatch(attnOuts, layer.oWeight, layer.oBias, hSize, qDim), ks, vs
 }

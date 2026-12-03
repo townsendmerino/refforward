@@ -232,6 +232,13 @@ func resolveMoELayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) (layerT
 			}
 		}
 
+	case "qwen3_next", "qwen3_5_moe":
+		lt, err := resolveDeltaNetLayerTypes(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		copy(layerTypes, lt)
+
 	case "laguna":
 		if len(raw.LayerTypes) > 0 {
 			copy(layerTypes, raw.LayerTypes)

@@ -47,6 +47,9 @@ per architecture.
   (`lfm2` short-convolution + attention, `granitemoehybrid` and `nemotron_h` Mamba-2 hybrids —
   done and anchored; DeltaNet, KDA, looped ahead), and vision / audio towers. Each family ships
   with its own HF anchor golden.
+  (`lfm2` short-convolution + attention, and Gated DeltaNet `qwen3_next`, `qwen3_5`,
+  `qwen3_5_moe`, `olmo_hybrid` — done and anchored; Mamba-2, KDA, looped
+  ahead), and vision / audio towers. Each family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.
@@ -104,6 +107,13 @@ per architecture.
      `lfm2_tiny_text` / `lfm2_real`, `granite_tiny_text`, and `nemotron_tiny_text` /
      `nemotron3nano_tiny_text`); only the
      standalone `glm_ocr_rope` op golden (no checkpoint/forward) and `flint_tiny`'s embedded
+     no-subcommand CLI output unchanged. This covers 46 of 49 anchored goinfer decoder goldens
+     (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, `qwen3_real`, 10 Gemma 1–4 decoder
+     goldens, one of them the released Gemma 3 270M, `deepseek_tiny_text` / `kimi_tiny_text`,
+     `lfm2_tiny_text` / `lfm2_real`, `qwen3next_tiny_text` / `qwen35_forward` /
+     `qwen3_5_tiny_text` / `qwen3_5_moe_tiny_text`, and `olmo_hybrid_forward`); only the
+     standalone `glm_ocr_rope` op golden (no checkpoint/forward), the standalone `qwen35_deltanet`
+     single-layer op golden, and `flint_tiny`'s embedded
      `window_513` config-override multi-checkpoint section remain outside single-prompt decode.
 
 ## Open question: HF anchor precision (`f32` vs `bf16`)

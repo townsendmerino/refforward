@@ -39,6 +39,12 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			useRoPE[i] = lt == "full_attention"
 		}
 	}
+	if isDeltaNetModelType(raw.ModelType) {
+		// Gated DeltaNet hybrids apply RoPE only on full_attention layers.
+		for i, lt := range layerTypes {
+			useRoPE[i] = lt == "full_attention"
+		}
+	}
 
 	layers := make([]LayerConfig, raw.NumHiddenLayers)
 	for i := range layers {
@@ -52,8 +58,9 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			UseRoPE:           useRoPE[i],
 			IsMoE:             isMoE[i],
 			IsShortConv:       layerTypes[i] == "conv",
-			IsMamba2:          layerTypes[i] == "linear_attention",
+			IsMamba2:          layerTypes[i] == "linear_attention" && (raw.ModelType == "granitemoehybrid" || raw.ModelType == "nemotron_h"),
 			IsMLPOnly:         layerTypes[i] == "mlp",
+			IsDeltaNet:        layerTypes[i] == "linear_attention" && isDeltaNetModelType(raw.ModelType),
 		}
 	}
 	if raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h" {
@@ -63,6 +70,21 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			layers[i].UseRoPE = false
 		}
 		return layers, RoPE{}, 0, 0, nil
+	}
+	if raw.ModelType == "olmo_hybrid" {
+		nope, err := olmoHybridNoPE(raw)
+		if err != nil {
+			return nil, RoPE{}, 0, 0, err
+		}
+		if nope {
+			if raw.PartialRotaryFactor != nil && *raw.PartialRotaryFactor != 1.0 {
+				return nil, RoPE{}, 0, 0, fmt.Errorf("partial_rotary_factor=%g is not implemented for %q", *raw.PartialRotaryFactor, raw.ModelType)
+			}
+			for i := range layers {
+				layers[i].UseRoPE = false
+			}
+			return layers, RoPE{}, 0, 0, nil
+		}
 	}
 	if raw.ModelType == "gemma4" {
 		if err := resolveGemma4LayerGeometry(raw, headDim, kvHeads, layerTypes, layers); err != nil {
@@ -172,7 +194,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		switch raw.ModelType {
 		case "olmo3", "smollm3", "qwen3", "spark2_5", "qwen2_5_vl", "cohere2",
 			"qwen2_moe", "flint", "llama4", "laguna",
-			"gemma2", "gemma3", "gemma4", "lfm2", "granitemoehybrid", "nemotron_h":
+			"gemma2", "gemma3", "gemma4", "lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid":
 		default:
 			return nil, nil, nil, fmt.Errorf("layer_types is not implemented for %q", raw.ModelType)
 		}
@@ -200,6 +222,12 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 					continue
 				}
 				return nil, nil, nil, fmt.Errorf("layer_types[%d] = %q is not implemented for nemotron_h", i, lt)
+			}
+			if isDeltaNetModelType(raw.ModelType) {
+				if lt == "linear_attention" || lt == "full_attention" {
+					continue
+				}
+				return nil, nil, nil, fmt.Errorf("layer_types[%d] = %q is not implemented for %s", i, lt, raw.ModelType)
 			}
 			if lt != "full_attention" && lt != "sliding_attention" {
 				return nil, nil, nil, fmt.Errorf("layer_types[%d] = %q is not implemented", i, lt)
@@ -443,6 +471,20 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 
 	case "lfm2":
 		lt, err := resolveLFM2LayerTypes(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		copy(layerTypes, lt)
+
+	case "qwen3_5":
+		lt, err := resolveDeltaNetLayerTypes(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		copy(layerTypes, lt)
+
+	case "olmo_hybrid":
+		lt, err := resolveOlmoHybridLayerTypes(raw)
 		if err != nil {
 			return nil, nil, nil, err
 		}

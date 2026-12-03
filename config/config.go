@@ -160,6 +160,13 @@ type LayerConfig struct {
 	// IsMLPOnly reports whether this single-op layer is a dense MLP block
 	// (Nemotron-H "mlp").
 	IsMLPOnly bool
+	// IsDeltaNet reports whether this layer uses Gated DeltaNet linear attention
+	// instead of full self-attention.
+	IsDeltaNet bool
+	// NormPlacement is this layer's RMSNorm/LayerNorm placement (equals
+	// Llama.NormPlacement except on olmo_hybrid, where linear_attention layers
+	// use NormPre and full_attention layers use NormPostOnly).
+	NormPlacement NormPlacement
 }
 
 // Llama holds the resolved hyperparameters for a causal decoder (llama, qwen2,
@@ -187,8 +194,9 @@ type Llama struct {
 	TieWordEmbeddings     bool
 	AttentionBias         bool
 	HiddenAct             Activation
-	AttnOutputGate        bool        // attention output gate (Spark 2.5 sigmoid, Laguna softplus)
-	AttnGateAct           AttnGateAct // activation for g_proj (AttnGateNone when AttnOutputGate is false)
+	AttnOutputGate        bool        // attention output gate (Spark 2.5 sigmoid, Laguna softplus, Qwen3-Next fused sigmoid)
+	AttnGateAct           AttnGateAct // activation for attention output gate (AttnGateNone when AttnOutputGate is false)
+	AttnGateFusedInQ      bool        // per-element sigmoid gate interleaved with Q inside q_proj ([2*qDim, hidden])
 	AttentionSinks        bool        // per-head learned softmax sink logits (Flint)
 	LearnedPosEmbed       bool        // learned absolute position embeddings added to token embeddings (GPT-2 wpe)
 	NonGatedMLP           bool        // 2-matrix MLP down(act(up(x))) instead of gated GLU (GPT-2, Nemotron-H)
@@ -222,6 +230,7 @@ type Llama struct {
 	MoE                MoEConfig
 	ShortConv          ShortConvConfig
 	Mamba2             Mamba2Config
+	DeltaNet           DeltaNetConfig
 	Layers             []LayerConfig
 }
 
@@ -253,9 +262,9 @@ func Parse(data []byte) (Llama, error) {
 		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna",
 		"gemma", "gemma2", "gemma3", "gemma4",
 		"deepseek_v2", "deepseek_v3", "kimi_k2",
-		"lfm2", "granitemoehybrid", "nemotron_h":
+		"lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h, qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid)", raw.ModelType)
 	}
 
 	logitScale, err := resolveC5Fields(&raw)
@@ -304,7 +313,7 @@ func Parse(data []byte) (Llama, error) {
 	if raw.NumAttentionHeads <= 0 {
 		return Llama{}, fmt.Errorf("num_attention_heads must be positive, got %d", raw.NumAttentionHeads)
 	}
-	if raw.IntermediateSize <= 0 {
+	if raw.IntermediateSize <= 0 && raw.ModelType != "qwen3_next" && raw.ModelType != "qwen3_5_moe" {
 		return Llama{}, fmt.Errorf("intermediate_size must be positive, got %d", raw.IntermediateSize)
 	}
 
@@ -346,6 +355,10 @@ func Parse(data []byte) (Llama, error) {
 		lnEps = normEps
 	}
 	mamba2Cfg, err := resolveMamba2Config(&raw, rmsEps)
+	if err != nil {
+		return Llama{}, err
+	}
+	deltaNetCfg, err := resolveDeltaNetFields(&raw, rmsEps)
 	if err != nil {
 		return Llama{}, err
 	}
@@ -401,6 +414,13 @@ func Parse(data []byte) (Llama, error) {
 	if err != nil {
 		return Llama{}, err
 	}
+	if raw.ModelType == "qwen3_next" && raw.IntermediateSize <= 0 {
+		for _, m := range isMoE {
+			if !m {
+				return Llama{}, fmt.Errorf("intermediate_size must be positive when dense layers exist, got %d", raw.IntermediateSize)
+			}
+		}
+	}
 	denseInter := raw.IntermediateSize
 	if raw.ModelType == "llama4" {
 		denseInter = optInt(raw.IntermediateSizeMLP, 16384)
@@ -438,11 +458,18 @@ func Parse(data []byte) (Llama, error) {
 	case "cohere", "cohere2":
 		normPlacement = NormParallel
 	}
+	for i := range layers {
+		if raw.ModelType == "olmo_hybrid" && !layers[i].IsDeltaNet {
+			layers[i].NormPlacement = NormPostOnly
+		} else {
+			layers[i].NormPlacement = normPlacement
+		}
+	}
 	qkNorm := QKNormNone
 	switch raw.ModelType {
-	case "qwen3", "qwen3_vl", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4", "lfm2":
+	case "qwen3", "qwen3_vl", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4", "lfm2", "qwen3_next", "qwen3_5", "qwen3_5_moe":
 		qkNorm = QKNormPerHead
-	case "olmo3":
+	case "olmo3", "olmo_hybrid":
 		qkNorm = QKNormWhole
 	case "glm4_moe":
 		if raw.UseQKNorm != nil && *raw.UseQKNorm {
@@ -474,6 +501,7 @@ func Parse(data []byte) (Llama, error) {
 		HiddenAct:               hiddenAct,
 		AttnOutputGate:          attnOutputGate,
 		AttnGateAct:             attnGateAct,
+		AttnGateFusedInQ:        raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe",
 		AttentionSinks:          raw.ModelType == "flint",
 		LearnedPosEmbed:         raw.ModelType == "gpt2",
 		NonGatedMLP:             raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h",
@@ -502,6 +530,7 @@ func Parse(data []byte) (Llama, error) {
 		MoE:                     moeCfg,
 		ShortConv:               shortConvCfg,
 		Mamba2:                  mamba2Cfg,
+		DeltaNet:                deltaNetCfg,
 		Layers:                  layers,
 	}, nil
 }

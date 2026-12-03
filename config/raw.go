@@ -170,6 +170,15 @@ type rawLlamaConfig struct {
 	UseBias                         *bool           `json:"use_bias"`
 	MoESharedExpertIntermediateSize *int            `json:"moe_shared_expert_intermediate_size"`
 	MoELatentSize                   *int            `json:"moe_latent_size"`
+	// C8 Gated DeltaNet hybrid fields.
+	AttnOutputGate        *bool `json:"attn_output_gate"`
+	FullAttentionInterval *int  `json:"full_attention_interval"`
+	LinearConvKernelDim   *int  `json:"linear_conv_kernel_dim"`
+	LinearKeyHeadDim      *int  `json:"linear_key_head_dim"`
+	LinearValueHeadDim    *int  `json:"linear_value_head_dim"`
+	LinearNumKeyHeads     *int  `json:"linear_num_key_heads"`
+	LinearNumValueHeads   *int  `json:"linear_num_value_heads"`
+	LinearAllowNegEigval  *bool `json:"linear_allow_neg_eigval"`
 }
 
 // rawRopeCfg is a single rope_scaling / rope_parameters object.
