@@ -50,6 +50,12 @@ per architecture.
   (`lfm2` short-convolution + attention, and Gated DeltaNet `qwen3_next`, `qwen3_5`,
   `qwen3_5_moe`, `olmo_hybrid` — done and anchored; Mamba-2, KDA, looped
   ahead), and vision / audio towers. Each family ships with its own HF anchor golden.
+  (`lfm2` short-convolution + attention — done and anchored; Mamba-2, DeltaNet, KDA, looped
+  ahead), vision / audio towers, and C11 auxiliary heads and speculative drafters in package
+  `heads` (`dflash`, `dspark`, `clef`, `jev` — implemented with synthetic tests, committed
+  fixtures, and opt-in real/backbone-hidden anchors; released drafter and 9B decision-model
+  checkpoints are not on this machine and `qwen3_5` backbone integration waits on C8 DeltaNet).
+  Each family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.

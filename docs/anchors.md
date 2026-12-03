@@ -167,3 +167,18 @@ refforward to 6.2e-16 on the last-token logits.
 | `bge_m3_golden.json` | `scripts/oracle/pin_bge_m3.py` (its forward half; the tokenizer half is still in aikit) | `6dc1183` |
 | `potion_code_golden.json` (aikit's `testdata/golden.json`) | `scripts/oracle/pin_inference.py` (still in aikit) | `6dc1183` |
 | `retrieval_model_golden.json` | `scripts/oracle/pin_retrieval.py` (still in aikit) | `6dc1183` |
+
+## Auxiliary head and speculative drafter goldens (from goinfer, package `heads`)
+
+| golden in `testdata/` | script | goinfer commit |
+|---|---|---|
+| `dflash_qwen3_4b_golden.json`, `dflash_qwen3_4b_ref.safetensors` (z-lab/Qwen3-4B-DFlash-b16, opt-in) | `scripts/pin_dflash_trace.py` | `c14d53cef` |
+| `dspark_qwen3_4b_golden.json`, `dspark_qwen3_4b_ref.safetensors` (deepseek-ai/dspark_qwen3_4b_block7, opt-in) | `scripts/pin_dspark_trace.py` | `c14d53cef` |
+| `clef-tiny/golden.json` (+ `clef-tiny/joint_head.safetensors`, `joint_head_config.json`; opt-in hidden anchor) | `scripts/pin_clef_e2e_tiny.py` | `c14d53cef` |
+| `jev_head_tiny_golden.json` (+ `jev-tiny/head.safetensors`, `judge_config.json`, `calibration.json`, `adapter/`) | `scripts/pin_decisions_head_tiny.py` | `c14d53cef` |
+
+### C11 anchoring notes
+
+- **DFlash (`z-lab/Qwen3-4B-DFlash-b16`) and DSpark (`deepseek-ai/dspark_qwen3_4b_block7`):** the committed goldens and reference safetensors hold inputs (`fused_context`, `block_in`) and per-layer/trunk/Markov/confidence references for the released 4B checkpoints, which are not on this machine. Both are covered by opt-in anchors (`TestAnchorDFlashQwen3_4BOptIn`, `TestAnchorDSparkQwen3_4BOptIn` under `REFFORWARD_MODELS_DIR`), fixture integrity checks, and synthetic tests against independent references.
+- **Clef (`JointSchemaHead`):** `clef-tiny/` carries the committed tiny head weights and `golden.json` from Cloudflare's unmodified `joint_schema_model.py` (`sha256 0e304cf7...`) over `qwen3_5-tiny-normw`. Because `qwen3_5` (Gated DeltaNet) is not yet merged into this branch, `TestAnchorClefTinyWithHiddenOptIn` accepts HF's `qwen3_5-tiny-normw` `last_hidden_state` via `REFFORWARD_CLEF_TINY_HIDDEN` (measured: worst logit max abs diff `1.70e-6`, worst probability max abs diff `2.07e-7`, cosine `1.0000000000` across `noul`, `choice`, `score`, and 3-question `multi`). Real-checkpoint scripts (`pin_clef_d10.py`, `pin_clef_mq.py`, `pin_clef_head_synthetic.py`, `build_clef_head_golden.py`) require `Cloudflare/clef-flash` (not on this machine); `TestAnchorClefRealHeadOptIn` covers `build_clef_head_golden.py` / `pin_clef_head_synthetic.py` goldens when `REFFORWARD_MODELS_DIR/clef-flash` and `REFFORWARD_CLEF_HEAD_GOLDEN` are set.
+- **JEV (`judge-tiny`, `JEV-9B`):** `TestAnchorJEVTinyCalibration` anchors temperature calibration (`softmax(logits / T)`) directly against `jev_head_tiny_golden.json` (worst prob diff `7.01e-8`, cosine `1.0000000000`) and validates loading all 25 LoRA modules in `jev-tiny/adapter/`. `TestAnchorJEVTinyWithHiddenOptIn` anchors `JEVHead.Forward` against all 5 cases of `jev_head_tiny_golden.json` given HF `qwen3_5-tiny` + unmerged LoRA hidden states via `REFFORWARD_JEV_TINY_HIDDEN` (worst logit diff `7.29e-7`, worst prob diff `1.61e-7`, cosine `1.0000000000`). `pin_decisions_d0.py` (`JEV-9B`) requires the released 9B checkpoint (not on this machine) and is skipped.
