@@ -15,6 +15,7 @@ type rawWrapperConfig struct {
 	ModelType         string          `json:"model_type"`
 	TieWordEmbeddings *bool           `json:"tie_word_embeddings"`
 	TextConfig        json.RawMessage `json:"text_config"`
+	ThinkerConfig     json.RawMessage `json:"thinker_config"`
 }
 
 // parseRawConfig decodes data into a rawLlamaConfig. For multimodal wrapper
@@ -66,6 +67,57 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 		}
 		return raw, nil
 
+	case "qwen3_asr", "qwen3_asr_thinker":
+		tcRaw := bytes.TrimSpace(wrap.TextConfig)
+		tie := wrap.TieWordEmbeddings
+		if len(tcRaw) == 0 || bytes.Equal(tcRaw, []byte("null")) {
+			tkRaw := bytes.TrimSpace(wrap.ThinkerConfig)
+			if len(tkRaw) == 0 || bytes.Equal(tkRaw, []byte("null")) {
+				return rawLlamaConfig{}, fmt.Errorf("%s config requires text_config or thinker_config.text_config", wrap.ModelType)
+			}
+			var tk rawWrapperConfig
+			if err := json.Unmarshal(tkRaw, &tk); err != nil {
+				return rawLlamaConfig{}, fmt.Errorf("parse %s thinker_config: %w", wrap.ModelType, err)
+			}
+			tcRaw = bytes.TrimSpace(tk.TextConfig)
+			if tie == nil {
+				tie = tk.TieWordEmbeddings
+			}
+		}
+		if len(tcRaw) == 0 || bytes.Equal(tcRaw, []byte("null")) {
+			return rawLlamaConfig{}, fmt.Errorf("%s config requires text_config", wrap.ModelType)
+		}
+		var raw rawLlamaConfig
+		if err := json.Unmarshal(tcRaw, &raw); err != nil {
+			return rawLlamaConfig{}, fmt.Errorf("parse %s text_config: %w", wrap.ModelType, err)
+		}
+		if raw.ModelType != "" && raw.ModelType != "qwen3" && raw.ModelType != "qwen3_asr_text" {
+			return rawLlamaConfig{}, fmt.Errorf("%s text_config.model_type = %q, want \"qwen3\"", wrap.ModelType, raw.ModelType)
+		}
+		raw.ModelType = "qwen3_asr"
+		if tie != nil {
+			raw.TieWordEmbeddings = tie
+		}
+		return raw, nil
+
+	case "voxtral":
+		trimmed := bytes.TrimSpace(wrap.TextConfig)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return rawLlamaConfig{}, fmt.Errorf("voxtral config requires text_config")
+		}
+		var raw rawLlamaConfig
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return rawLlamaConfig{}, fmt.Errorf("parse voxtral text_config: %w", err)
+		}
+		if raw.ModelType != "" && raw.ModelType != "llama" {
+			return rawLlamaConfig{}, fmt.Errorf("voxtral text_config.model_type = %q, want \"llama\"", raw.ModelType)
+		}
+		raw.ModelType = "voxtral"
+		if wrap.TieWordEmbeddings != nil {
+			raw.TieWordEmbeddings = wrap.TieWordEmbeddings
+		}
+		return raw, nil
+
 	case "glm_ocr_text", "qwen2_5_vl_text", "qwen3_vl_text", "qwen3_5_text", "qwen3_5_moe_text", "llama4_text", "gemma3_text", "gemma4_text":
 		var raw rawLlamaConfig
 		if err := json.Unmarshal(data, &raw); err != nil {
@@ -89,7 +141,7 @@ func mropeLayoutFor(modelType string) MRoPELayout {
 	switch modelType {
 	case "qwen2_5_vl":
 		return MRoPEChunked
-	case "qwen3_vl", "qwen3_5", "qwen3_5_moe":
+	case "qwen3_vl", "qwen3_5", "qwen3_5_moe", "qwen3_asr":
 		return MRoPEInterleaved
 	case "glm_ocr":
 		return MRoPEPairwise
@@ -167,6 +219,8 @@ func resolveMRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, r
 			sec = []int{11, 11, 10}
 		case "glm_ocr":
 			sec = []int{8, 12, 12}
+		case "qwen3_asr":
+			return MRoPENone, [3]int{}, nil
 		default:
 			return MRoPENone, [3]int{}, fmt.Errorf("%s requires mrope_section for %q", primaryField, modelType)
 		}

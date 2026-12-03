@@ -43,6 +43,20 @@
 // `output`, `tiles`, `batched_max_abs_diff`, `floats`; defaults per kind), and
 // preserving exact top-level and nested key order. Projector goldens without
 // safetensors may supply their weights via `meta.weights`.
+//
+// `refforward audio` runs an audio tower, Whisper encoder/decoder, or
+// audio+text pipeline (`whisper`, `whisper_decoder`, `qwen3_asr`, `voxtral`,
+// `gemma4_audio`; auto-detected from `-ckpt/config.json` or selected with
+// `-kind`) on an inputs JSON (`.json`/`.json.gz`) or ZIP (`.zip` with
+// `inputs.json` plus raw binary input/passthrough members; optional `-enc-zip`
+// supplies `<case>.enc.f32` for `whisper_decoder`), copying `meta` and
+// passthrough members verbatim in exact key/member order (validating known
+// checkpoint-shape fields against config.json), computing the fields or raw
+// little-endian float32/JSON zip members selected by `-emit` (`name=quantity`
+// pairs: `enc`, `logits`, `greedy`, `logit_rms`, `logit_absmax`, `tower`,
+// `out`, `embeds`, `embed_rms`, `text_logits`, `text_cont`, `clip_logits`,
+// `clip_cont`, `n_soft`, `sub`, `blocks`, `embed`; defaults per kind), and
+// writing a deterministic `.zip`, `.json`, or `.json.gz` golden.
 package main
 
 import (
@@ -79,6 +93,8 @@ func main() {
 			args, run = args[1:], runEncode
 		case "vision":
 			args, run = args[1:], runVision
+		case "audio":
+			args, run = args[1:], runAudio
 		}
 	}
 	if err := run(args, os.Stderr); err != nil {
