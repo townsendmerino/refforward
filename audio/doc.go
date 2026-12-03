@@ -1,7 +1,8 @@
 // Package audio provides pure-Go, float64 reference forward passes for
 // Hugging Face audio encoders and speech-to-text models: Whisper (encoder,
 // decoder, and greedy token IDs), Voxtral (audio encoder and multimodal
-// projector), and Qwen3-ASR (audio encoder and multimodal projector).
+// projector), Qwen3-ASR (audio encoder and multimodal projector), and Gemma 4
+// (conformer audio tower and optional multimodal embedder).
 //
 // Inputs are the precomputed log-mel spectrogram tensors (and token IDs where
 // applicable); this package performs no audio resampling or STFT/mel

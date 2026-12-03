@@ -131,6 +131,7 @@ ids match.
 | `whisper-tiny-rand/dec_golden.zip` (uses `whisper-tiny-rand/`) | `scripts/pin_whisper_decoder_tiny.py` | `c14d53cef` |
 | `voxtral-tiny/` (checkpoint + `golden.zip`; see note below) | `scripts/pin_voxtral_tiny.py` | `c14d53cef` |
 | `qwen3asr-tiny/golden.zip` (+ `qwen3asr-tiny/`) | `scripts/pin_qwen3asr_tiny.py` | `c14d53cef` |
+| `gemma4-audio-tiny/golden.json.gz` (+ `gemma4-audio-tiny/`) | `scripts/pin_gemma4_audio_tiny.py` | `c14d53cef` |
 
 ### Whisper (`whisper-tiny-rand`) float32 golden noise and HF float64 comparison
 
@@ -176,3 +177,19 @@ the test suite against HF transformers 5.16.1 run in float64 (with `torch.float3
 sinusoid casts raised to float64), `qwen3asr-tiny` and five additional random small configs
 (`n_window_infer` 100/200/400, partial padding, trailing zero chunk, odd mel bins, `gelu_new`,
 `silu`, `relu`) agree to `3.664e-15` (tower) and `1.066e-14` (projector).
+
+### Gemma 4 audio (`gemma4-audio-tiny`) HF float64 comparison
+
+All five recorded stages in `gemma4-audio-tiny/golden.json.gz` (`sub`, `block0`, `block1`,
+`tower`, and `embed`) pass both the `0.99999` cosine and `1e-5` max abs diff bars (cosine
+`1.000000000000` on every stage; max abs diff `1.198e-6` `sub`, `2.911e-6` `block0`,
+`2.752e-6` `block1`, `3.133e-7` `tower`, `1.200e-6` `embed`, matching HF float64 vs the
+float32 golden). Compared once outside the test suite against HF transformers 5.19.0 run in
+float64 (default dtype float64 with `torch.float32` softmax and `.float()` casts raised to
+float64), `gemma4-audio-tiny` agrees to `6.217e-15` across all stages (`4.996e-16` on `tower`,
+`2.415e-15` on `embed`), and eight additional random small configs (`use_clipped_linears`
+true/false, `attention_context_right > 0`, `conv_kernel_size` 1/5/7, `residual_weight=1.0`,
+`hidden_act` `relu`/`gelu_pytorch_tanh`, `attention_logit_cap=0.5`, `rms_norm_eps=1e-2`,
+`gradient_clipping=0.15`, padded attention mask with lookahead, row-wrapping `_rel_shift`,
+`per_dim_scale > 20`, and `attention_invalid_logits_value=-5.0`) agree to `8.988e-12`
+(`8.882e-15` without the `0.15` gradient-clipping conditioning case).
