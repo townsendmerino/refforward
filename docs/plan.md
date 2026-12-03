@@ -45,7 +45,11 @@ per architecture.
   Attention (`deepseek_v3` and `kimi_k2` — done and anchored; `deepseek_v2` implemented with
   synthetic tests, not yet anchored against a committed HF golden), C8 hybrid recurrent/SSM
   (`lfm2` short-convolution + attention — done and anchored; Mamba-2, DeltaNet, KDA, looped
-  ahead), and vision / audio towers. Each family ships with its own HF anchor golden.
+  ahead), vision / audio towers, and C11 auxiliary heads and speculative drafters in package
+  `heads` (`dflash`, `dspark`, `clef`, `jev` — implemented with synthetic tests, committed
+  fixtures, and opt-in real/backbone-hidden anchors; released drafter and 9B decision-model
+  checkpoints are not on this machine and `qwen3_5` backbone integration waits on C8 DeltaNet).
+  Each family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.
