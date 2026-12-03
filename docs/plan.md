@@ -155,6 +155,21 @@ per architecture.
   checkpoints are present; processor/tokenizer layout goldens (`lfm2vl_layout_golden.json`) stay
   outside `refforward`.
 
+  **Audio towers, Whisper encoder/decoder, and audio+text goldens (`refforward audio`):** follows
+  the same `-ckpt`, optional `-kind` (auto-detected from `config.json`), `-inputs`, `-out`, `-emit
+  name=quantity`, and `meta` validation conventions, accepting either JSON/gzip inputs for JSON
+  goldens (`gemma4_audio`) or a ZIP inputs archive (`inputs.json` plus binary/JSON input and
+  passthrough members; optional `-enc-zip` for `whisper_decoder`) to write deterministic
+  deflate-compressed ZIP containers with exact member ordering, raw little-endian float32 tensors,
+  and order-preserving `meta.json`. It covers all four tracked reproducible audio goldens in goinfer
+  (`whisper-tiny-rand/golden.zip`, `whisper-tiny-rand/dec_golden.zip`, `qwen3asr-tiny/golden.zip`
+  including its text and audio-spliced decoder members, and `gemma4-audio-tiny/golden.json.gz`),
+  plus `-kind voxtral` when pre-extracted log-mel windows are supplied; goldens that store only raw
+  PCM/WAV audio without log-mel features (`voxtral-tiny/golden.zip`, `embeddinggemma2-audio`),
+  Whisper timestamp/policy `generate()` goldens (`whisper-tiny-ts/*`), feature-extractor/tokenizer
+  probes, and real-checkpoint goldens whose weights or `.f32` tensors are not tracked stay outside
+  `refforward`.
+
 ## Open question: HF anchor precision (`f32` vs `bf16`)
 
 Real checkpoints are distributed in `bf16` (or `f16`), while tiny synthetic fixtures are

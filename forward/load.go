@@ -220,6 +220,19 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 			return "language_model.model.", "language_model.model.embed_tokens.weight", "language_model.model.norm.weight", "language_model.lm_head.weight"
 		}
 		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
+	case "qwen3_asr":
+		if store.Has("thinker.model.embed_tokens.weight") {
+			return "thinker.model.", "thinker.model.embed_tokens.weight", "thinker.model.norm.weight", "thinker.lm_head.weight"
+		}
+		if store.Has("model.language_model.embed_tokens.weight") {
+			return "model.language_model.", "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight"
+		}
+		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
+	case "voxtral":
+		if store.Has("language_model.model.embed_tokens.weight") {
+			return "language_model.model.", "language_model.model.embed_tokens.weight", "language_model.model.norm.weight", "language_model.lm_head.weight"
+		}
+		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
 	default:
 		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
 	}

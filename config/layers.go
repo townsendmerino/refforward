@@ -194,7 +194,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 	n := raw.NumHiddenLayers
 	if len(raw.LayerTypes) > 0 {
 		switch raw.ModelType {
-		case "olmo3", "smollm3", "qwen3", "spark2_5", "qwen2_5_vl", "cohere2",
+		case "olmo3", "smollm3", "qwen3", "qwen3_asr", "spark2_5", "qwen2_5_vl", "cohere2",
 			"qwen2_moe", "flint", "llama4", "laguna",
 			"gemma2", "gemma3", "gemma4", "lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid":
 		default:
@@ -309,7 +309,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 			}
 		}
 
-	case "qwen3", "qwen2_5_vl":
+	case "qwen3", "qwen3_asr", "qwen2_5_vl":
 		useSW := raw.UseSlidingWindow != nil && *raw.UseSlidingWindow
 		if len(raw.LayerTypes) > 0 {
 			copy(layerTypes, raw.LayerTypes)
