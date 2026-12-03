@@ -122,3 +122,57 @@ ids match.
 | `bge_m3_golden.json` | `scripts/oracle/pin_bge_m3.py` (its forward half; the tokenizer half is still in aikit) | `6dc1183` |
 | `potion_code_golden.json` (aikit's `testdata/golden.json`) | `scripts/oracle/pin_inference.py` (still in aikit) | `6dc1183` |
 | `retrieval_model_golden.json` | `scripts/oracle/pin_retrieval.py` (still in aikit) | `6dc1183` |
+
+## Audio goldens (from goinfer, package `audio`)
+
+| golden in `testdata/` | script | goinfer commit |
+|---|---|---|
+| `whisper-tiny-rand/golden.zip` (+ `whisper-tiny-rand/`) | `scripts/pin_whisper_tiny.py` | `c14d53cef` |
+| `whisper-tiny-rand/dec_golden.zip` (uses `whisper-tiny-rand/`) | `scripts/pin_whisper_decoder_tiny.py` | `c14d53cef` |
+| `voxtral-tiny/` (checkpoint + `golden.zip`; see note below) | `scripts/pin_voxtral_tiny.py` | `c14d53cef` |
+| `qwen3asr-tiny/golden.zip` (+ `qwen3asr-tiny/`) | `scripts/pin_qwen3asr_tiny.py` | `c14d53cef` |
+
+### Whisper (`whisper-tiny-rand`) float32 golden noise and HF float64 comparison
+
+`whisper-tiny-rand/golden.zip` and `dec_golden.zip` hold float32 tensors generated with high
+attention projection gains (`gain=5.0` on `q_proj`/`k_proj`, `gain=3.0` on `conv`/`fc1`) over
+1,500 encoder frames. Checked against HF transformers 5.16.1 run in float64 on the committed
+weights:
+
+| compared | `clip6s5` enc | `clip25s` enc | `clip6s5` dec | `clip25s` dec |
+|---|---|---|---|---|
+| HF float64 vs golden | `1.909e-5` | `1.159e-4` | `2.590e-5` | `2.478e-5` |
+| refforward vs golden | `1.909e-5` | `1.159e-4` | `2.590e-5` | `2.478e-5` |
+| refforward vs HF float64 | `2.665e-14` | `5.773e-14` | `5.329e-14` | `4.019e-14` |
+
+Cosine similarity against the goldens is >= `0.999999999997` on all four tensors, and all 12
+greedy continuation IDs match identically (both from golden encoder outputs and end-to-end from
+log-mel inputs). Eight additional random small Whisper configs (untied `proj_out`, `gelu_new`,
+`quick_gelu`, `silu`, `relu`, `scale_embedding=true`, asymmetric encoder/decoder layers and
+heads) were also compared once outside the test suite against HF transformers 5.16.1 in
+float64; worst max abs diff is `4.330e-15` (encoder) and `8.882e-15` (decoder).
+
+### Voxtral (`voxtral-tiny`) and HF float64 comparison
+
+`voxtral-tiny/golden.zip` stores raw 16-bit PCM clips (`clip6s.pcm16`, `clip35s.pcm16`) rather
+than log-mel features, so it is not anchored directly inside `go test` (refforward has no mel
+feature extractor). Outside the test suite, extracting features with HF's
+`WhisperFeatureExtractor(feature_size=128)` and running transformers 5.16.1 in float64 gives:
+
+- `voxtral-tiny/clip6s`: refforward vs HF float64 `1.039e-13`; vs `golden.zip` embeds cosine
+  `0.999999999972`, max abs diff `5.531e-4` (identical to HF float64 vs golden, `5.531e-4`).
+- `voxtral-tiny/clip35s` (2 windows, 750 tokens): refforward vs HF float64 `2.904e-13`; vs
+  `golden.zip` embeds cosine `0.999999999953`, max abs diff `5.413e-4` (identical to HF
+  float64 vs golden, `5.413e-4`).
+- Four additional random small configs (multi-window stacking ratios 1/2/4, `gelu`, `silu`,
+  `gelu_new`, `quick_gelu`, `relu`): worst max abs diff vs HF float64 is `7.105e-15`.
+
+### Qwen3-ASR (`qwen3asr-tiny`) HF float64 comparison
+
+All three clips in `qwen3asr-tiny/golden.zip` (`clip2s`, `clip5s3`, `clip7s`) pass both the
+`0.99999` cosine and `1e-5` max abs diff bars on both encoder hidden states (`tower`, worst
+`1.836e-6`) and multimodal projector outputs (`out`, worst `5.448e-6`). Compared once outside
+the test suite against HF transformers 5.16.1 run in float64 (with `torch.float32` softmax and
+sinusoid casts raised to float64), `qwen3asr-tiny` and five additional random small configs
+(`n_window_infer` 100/200/400, partial padding, trailing zero chunk, odd mel bins, `gelu_new`,
+`silu`, `relu`) agree to `3.664e-15` (tower) and `1.066e-14` (projector).

@@ -45,7 +45,12 @@ per architecture.
   Attention (`deepseek_v3` and `kimi_k2` — done and anchored; `deepseek_v2` implemented with
   synthetic tests, not yet anchored against a committed HF golden), C8 hybrid recurrent/SSM
   (`lfm2` short-convolution + attention — done and anchored; Mamba-2, DeltaNet, KDA, looped
-  ahead), and vision / audio towers. Each family ships with its own HF anchor golden.
+  ahead), vision towers, and C10 audio encoders / ASR part 1 (package `audio`: `whisper`
+  encoder, decoder, and greedy continuation; `voxtral` audio encoder and multimodal
+  projector; `qwen3_asr` audio encoder and multimodal projector — done, anchored on
+  `whisper-tiny-rand` and `qwen3asr-tiny`, with `voxtral-tiny` verified against HF float64
+  outside the suite because its golden stores raw PCM rather than log-mel features;
+  `gemma4_audio` and e2e VL composition ahead). Each family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.
