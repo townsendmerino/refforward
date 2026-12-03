@@ -170,6 +170,22 @@ per architecture.
   probes, and real-checkpoint goldens whose weights or `.f32` tensors are not tracked stay outside
   `refforward`.
 
+  **Auxiliary heads and speculative block drafters (`refforward head`):** follows the same `-ckpt`,
+  optional `-kind` (`clef`, `jev`, `dflash`, `dspark`; auto-detected from `-ckpt`), `-inputs`,
+  `-out`, `-emit name=quantity`, `meta` validation, and exact top-level/per-item key-order
+  preservation conventions, adding `-backbone` (post-final-norm hidden states and `lm_head` row
+  lookup on `forward.Model`, with unmerged PEFT LoRA attachment via `-adapter` or `adapter_subfolder`
+  for `jev`, or target `lm_head.weight` for `dflash`), `-ref-in` (precomputed `.safetensors` or
+  `<tag>.hidden.f32`/`<tag>.rows.f32` directory), and `-ref-out` (companion deterministic F32
+  `.safetensors` or binary `.f32` directory). It covers both tracked tiny head goldens in goinfer
+  end to end (`internal/clef/testdata/tiny/golden.json` and `testdata/decisions/head_tiny_golden.json`,
+  worst diff `1.60e-6` and `2.58e-6`, cosine `1.0000000000`), plus opt-in regeneration for
+  `dflash_qwen3_4b_golden.json` + `_ref.safetensors`, `dspark_qwen3_4b_golden.json` +
+  `_ref.safetensors`, and isolated `clef-flash` head directories when their released checkpoints
+  are present; released 9B full-corpus goldens (`pin_clef_d10.py`, `pin_clef_mq.py`,
+  `pin_decisions_d0.py`) and untracked real-head directories (`pin_clef_head_synthetic.py`,
+  `build_clef_head_golden.py`) whose checkpoints are absent stay skipped on this machine.
+
 ## Open question: HF anchor precision (`f32` vs `bf16`)
 
 Real checkpoints are distributed in `bf16` (or `f16`), while tiny synthetic fixtures are

@@ -391,6 +391,16 @@ func (a *LoRAAdapter) ModuleNames() []string {
 	return slices.Sorted(maps.Keys(a.modules))
 }
 
+// Modules returns all adapted modules in sorted name order.
+func (a *LoRAAdapter) Modules() []LoRAModule {
+	names := a.ModuleNames()
+	out := make([]LoRAModule, len(names))
+	for i, name := range names {
+		out[i] = a.modules[name]
+	}
+	return out
+}
+
 // Delta computes the unmerged LoRA residual scale * ((x @ A^T) @ B^T) for each
 // row of xs ([seqLen][inDim]) on the named module.
 func (a *LoRAAdapter) Delta(module string, xs [][]float64) ([][]float64, error) {
