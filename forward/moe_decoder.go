@@ -106,7 +106,9 @@ func loadDecoderMoELayer(cfg config.Llama, store *safetensors.Store, pfx string)
 
 		if moeCfg.HasCorrectionBias {
 			biasName := pfx + "mlp.gate.e_score_correction_bias"
-			if !store.Has(biasName) && store.Has(pfx+"mlp.experts.e_score_correction_bias") {
+			if cfg.ModelType == "bailing_hybrid" {
+				biasName = pfx + "mlp.gate.expert_bias"
+			} else if !store.Has(biasName) && store.Has(pfx+"mlp.experts.e_score_correction_bias") {
 				biasName = pfx + "mlp.experts.e_score_correction_bias"
 			}
 			moe.correctionBias, err = readTensor(store, biasName, nExp)

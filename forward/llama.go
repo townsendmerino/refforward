@@ -18,8 +18,8 @@
 // (implemented with synthetic tests, not yet anchored), qwen3_moe, glm4_moe,
 // flint, llama4 (text), and laguna, Multi-head Latent Attention (MLA)
 // decoders deepseek_v2 (implemented with synthetic tests, not yet anchored),
-// deepseek_v3, and kimi_k2, plus the hybrid short-convolution + attention
-// decoder lfm2. Family differences map
+// deepseek_v3, and kimi_k2, plus the hybrid decoders lfm2 (short-convolution +
+// attention) and bailing_hybrid (Kimi Delta Attention + MLA). Family differences map
 // onto shared, named mechanisms on llamaLayer: fused, grouped, or zero-copy
 // transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr, gpt2, llama4),
 // learned absolute position embeddings (gpt2), sqrt(hidden) embedding scaling
@@ -27,10 +27,14 @@
 // per-layer KV head counts / head_dim / double-wide MLP widths (gemma4),
 // Multi-head Latent Attention with optional q-LoRA bottleneck, compressed KV
 // latent with RMSNorm, decoupled RoPE on qk_rope_head_dim (V2 complex-form
-// pairwise, V3/Kimi rope_interleave pair-to-half-split, or NeoX), separate
-// v_head_dim, and YaRN mscale_all_dim attention scaling (deepseek_v2,
-// deepseek_v3, kimi_k2), per-layer depthwise causal short convolution
-// interleaved with full GQA attention (lfm2),
+// pairwise, V3/Kimi/bailing_hybrid rope_interleave pair-to-half-split, or NeoX),
+// separate v_head_dim, optional head-wise sigmoid output gating (bailing_hybrid),
+// and YaRN mscale_all_dim attention scaling (deepseek_v2,
+// deepseek_v3, kimi_k2, bailing_hybrid), per-layer depthwise causal short
+// convolution interleaved with full GQA attention (lfm2), per-layer Kimi Delta
+// Attention with per-stream causal conv+SiLU, L2 QK norm, lower-bound per-channel
+// decay, sequential delta-rule recurrence, and sigmoid-gated RMSNorm interleaved
+// with MLA (bailing_hybrid),
 // per-layer sliding-window and chunked causal masks (mistral, ministral3, olmo3,
 // smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2, mixtral, qwen2_moe, qwen3_moe,
 // flint, llama4, laguna, gemma2, gemma3, gemma4), learned per-head attention
@@ -102,8 +106,9 @@ type llamaLayer struct {
 	downWeight         weightMatrix
 	downBias           []float64        // optional bias for down/c_proj (GPT-2)
 	moe                *decoderMoELayer // non-nil on C3/C7 sparse MoE layers
-	mla                *mlaLayer        // non-nil on C7 MLA layers (DeepSeek V2/V3, Kimi K2)
+	mla                *mlaLayer        // non-nil on C7/C8 MLA layers (DeepSeek V2/V3, Kimi K2, bailing_hybrid)
 	shortConv          *shortConvLayer  // non-nil on C8 LFM2 short-convolution layers
+	kda                *kdaLayer        // non-nil on C8 bailing_hybrid KDA layers
 	gemma4MoE          *gemma4MoEBlock  // non-nil on Gemma 4 parallel dense+MoE layers
 	ple                *gemmaPLELayer   // non-nil on Gemma 4 E-model PLE layers
 	layerScalar        float64          // Gemma 4 per-layer output multiplier
@@ -306,6 +311,8 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 			h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
 			if layer.shortConv != nil {
 				opOut = evalShortConv(layer.shortConv, h, m.cfg.HiddenSize)
+			} else if layer.kda != nil {
+				opOut = evalKDA(layer.kda, h, m.cfg.HiddenSize, m.cfg.RMSNormEps)
 			} else {
 				opOut, ks, vs = m.attention(layer, h, positions, srcK, srcV)
 			}

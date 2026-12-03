@@ -59,7 +59,7 @@ func (c MLAConfig) QKHeadDim() int {
 
 func isMLAModelType(modelType string) bool {
 	switch modelType {
-	case "deepseek_v2", "deepseek_v3", "kimi_k2":
+	case "deepseek_v2", "deepseek_v3", "kimi_k2", "bailing_hybrid":
 		return true
 	default:
 		return false
@@ -110,17 +110,17 @@ func resolveMLAFields(raw *rawLlamaConfig) (MLAConfig, error) {
 	if raw.QKHeadDim != nil && *raw.QKHeadDim != qkNope+qkRope {
 		return MLAConfig{}, fmt.Errorf("qk_head_dim (%d) != qk_nope_head_dim (%d) + qk_rope_head_dim (%d)", *raw.QKHeadDim, qkNope, qkRope)
 	}
-	if raw.HeadDim != 0 && raw.HeadDim != qkRope {
+	if raw.ModelType != "bailing_hybrid" && raw.HeadDim != 0 && raw.HeadDim != qkRope {
 		return MLAConfig{}, fmt.Errorf("head_dim (%d) != qk_rope_head_dim (%d) for %s", raw.HeadDim, qkRope, raw.ModelType)
 	}
 
 	var ropeInterleave bool
 	if raw.ModelType == "deepseek_v2" {
 		if raw.RopeInterleave != nil {
-			return MLAConfig{}, fmt.Errorf("rope_interleave is only implemented for deepseek_v3 and kimi_k2, not %q", raw.ModelType)
+			return MLAConfig{}, fmt.Errorf("rope_interleave is only implemented for deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 		}
 	} else {
-		// DeepseekV3Config defaults rope_interleave to True.
+		// DeepseekV3Config and bailing_hybrid default rope_interleave to True.
 		ropeInterleave = true
 		if raw.RopeInterleave != nil {
 			ropeInterleave = *raw.RopeInterleave
@@ -354,25 +354,25 @@ func resolveDeepSeekV3MoE(raw *rawLlamaConfig, isMoE []bool) (MoEConfig, []bool,
 func rejectMLAOnlyFields(raw *rawLlamaConfig) error {
 	switch {
 	case raw.QLoRARank.Set:
-		return fmt.Errorf("q_lora_rank is only implemented for deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("q_lora_rank is only implemented for deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	case raw.KVLoRARank != nil:
-		return fmt.Errorf("kv_lora_rank is only implemented for deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("kv_lora_rank is only implemented for deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	case raw.QKNopeHeadDim != nil:
-		return fmt.Errorf("qk_nope_head_dim is only implemented for deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("qk_nope_head_dim is only implemented for deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	case raw.QKRopeHeadDim != nil:
-		return fmt.Errorf("qk_rope_head_dim is only implemented for deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("qk_rope_head_dim is only implemented for deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	case raw.VHeadDim != nil:
-		return fmt.Errorf("v_head_dim is only implemented for deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("v_head_dim is only implemented for deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	case raw.QKHeadDim != nil:
-		return fmt.Errorf("qk_head_dim is only implemented for deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("qk_head_dim is only implemented for deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	case raw.RopeInterleave != nil:
-		return fmt.Errorf("rope_interleave is only implemented for deepseek_v3 and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("rope_interleave is only implemented for deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	case raw.TopKMethod != "":
-		return fmt.Errorf("topk_method is only implemented for deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("topk_method is only implemented for deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	case raw.ScoringFunc != "":
-		return fmt.Errorf("scoring_func is only implemented for deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("scoring_func is only implemented for deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	case raw.MoELayerFreq != nil:
-		return fmt.Errorf("moe_layer_freq is only implemented for deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
+		return fmt.Errorf("moe_layer_freq is only implemented for deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
 	default:
 		return nil
 	}

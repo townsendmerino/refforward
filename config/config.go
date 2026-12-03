@@ -152,6 +152,9 @@ type LayerConfig struct {
 	// IsShortConv reports whether this layer uses LFM2's depthwise causal short
 	// convolution instead of self-attention.
 	IsShortConv bool
+	// IsKDA reports whether this layer uses Kimi Delta Attention instead of
+	// Multi-head Latent Attention (bailing_hybrid).
+	IsKDA bool
 }
 
 // Llama holds the resolved hyperparameters for a causal decoder (llama, qwen2,
@@ -159,8 +162,8 @@ type LayerConfig struct {
 // ministral3, olmo3, spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and
 // qwen3_vl, cohere, cohere2, gpt2, gemma, gemma2, gemma3, gemma4, sparse MoE
 // decoders mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna,
-// MLA decoders deepseek_v2, deepseek_v3, kimi_k2, and hybrid short-convolution
-// decoder lfm2).
+// MLA decoders deepseek_v2, deepseek_v3, kimi_k2, and hybrid decoders lfm2 and
+// bailing_hybrid).
 type Llama struct {
 	ModelType             string
 	VocabSize             int
@@ -211,6 +214,7 @@ type Llama struct {
 	MLA                MLAConfig
 	MoE                MoEConfig
 	ShortConv          ShortConvConfig
+	KDA                KDAConfig
 	Layers             []LayerConfig
 }
 
@@ -242,9 +246,9 @@ func Parse(data []byte) (Llama, error) {
 		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna",
 		"gemma", "gemma2", "gemma3", "gemma4",
 		"deepseek_v2", "deepseek_v3", "kimi_k2",
-		"lfm2":
+		"lfm2", "bailing_hybrid":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, bailing_hybrid)", raw.ModelType)
 	}
 
 	logitScale, err := resolveC5Fields(&raw)
@@ -260,6 +264,10 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, err
 	}
 	shortConvCfg, err := resolveLFM2Fields(&raw)
+	if err != nil {
+		return Llama{}, err
+	}
+	kdaCfg, err := resolveBailingHybridFields(&raw)
 	if err != nil {
 		return Llama{}, err
 	}
@@ -350,7 +358,7 @@ func Parse(data []byte) (Llama, error) {
 			attnBias = *raw.AttentionBias
 		}
 	}
-	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr" || raw.ModelType == "mixtral" || isGemmaModelType(raw.ModelType) || raw.ModelType == "lfm2") {
+	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr" || raw.ModelType == "mixtral" || isGemmaModelType(raw.ModelType) || raw.ModelType == "lfm2" || raw.ModelType == "bailing_hybrid") {
 		return Llama{}, fmt.Errorf("attention_bias=true is not implemented for %s", raw.ModelType)
 	}
 	if !attnBias && (raw.ModelType == "qwen2_5_vl" || raw.ModelType == "gpt2") {
@@ -479,6 +487,7 @@ func Parse(data []byte) (Llama, error) {
 		MLA:                     mlaCfg,
 		MoE:                     moeCfg,
 		ShortConv:               shortConvCfg,
+		KDA:                     kdaCfg,
 		Layers:                  layers,
 	}, nil
 }

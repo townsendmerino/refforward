@@ -139,6 +139,16 @@ type rawLlamaConfig struct {
 	FullAttnIdxs          []int            `json:"full_attn_idxs"`
 	BlockFFDim            *int             `json:"block_ff_dim"`
 	TieEmbedding          *bool            `json:"tie_embedding"`
+
+	// C8 Kimi Delta Attention hybrid (bailing_hybrid) fields.
+	LayerGroupSize                  *int     `json:"layer_group_size"`
+	ShortConvKernelSize             *int     `json:"short_conv_kernel_size"`
+	NoKDALoRA                       *bool    `json:"no_kda_lora"`
+	KDASafeGate                     *bool    `json:"kda_safe_gate"`
+	KDALowerBound                   *float64 `json:"kda_lower_bound"`
+	GatedAttnProjGranularityType    string   `json:"gated_attention_proj_granularity_type"`
+	NumSharedExperts                *int     `json:"num_shared_experts"`
+	MoESharedExpertIntermediateSize *int     `json:"moe_shared_expert_intermediate_size"`
 }
 
 // rawRopeCfg is a single rope_scaling / rope_parameters object.

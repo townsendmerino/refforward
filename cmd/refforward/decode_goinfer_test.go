@@ -429,6 +429,18 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 			logitMaxDiff:  5e-5,
 		},
 		{
+			name:          "bailing_hybrid_forward",
+			goldenRel:     "testdata/bailing_hybrid_forward_golden.json",
+			fullRel:       "testdata/bailing_hybrid_forward_full.json",
+			tinyCkptDir:   "bailing_hybrid-tiny",
+			idsField:      "ids",
+			nNew:          -1,
+			topK:          16,
+			emit:          emitSummary,
+			needsKeyOrder: true,
+			logitMaxDiff:  1e-5,
+		},
+		{
 			name:          "gpt2_forward",
 			goldenRel:     "testdata/gpt2_forward_golden.json",
 			fullRel:       "testdata/gpt2_forward_full.json",

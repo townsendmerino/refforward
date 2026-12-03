@@ -1,5 +1,5 @@
 // Multi-head Latent Attention (MLA) loading and forward pass for DeepSeek V2,
-// DeepSeek V3, and Kimi K2.
+// DeepSeek V3, Kimi K2, and the MLA layers of bailing_hybrid.
 //
 // Each step mirrors Hugging Face's DeepseekV2Attention and DeepseekV3Attention:
 //   1. Queries: either direct q_proj (q_lora_rank == null) or low-rank
@@ -52,6 +52,11 @@ func loadMLAAttention(cfg config.Llama, store *safetensors.Store, pfx string) (*
 	vDim := nHeads * mlaCfg.VHeadDim
 
 	attnPfx := pfx + "self_attn."
+	oProjName := "o_proj"
+	if cfg.ModelType == "bailing_hybrid" {
+		attnPfx = pfx + "attention."
+		oProjName = "dense"
+	}
 	m := &mlaLayer{}
 
 	if mlaCfg.QLoRARank == 0 {
@@ -102,13 +107,13 @@ func loadMLAAttention(cfg config.Llama, store *safetensors.Store, pfx string) (*
 	}
 	m.kvBWeight = contigMatrix(kvbv)
 
-	ov, err := viewTensor(store, attnPfx+"o_proj.weight", hSize, vDim)
+	ov, err := viewTensor(store, attnPfx+oProjName+".weight", hSize, vDim)
 	if err != nil {
 		return nil, err
 	}
 	m.oWeight = contigMatrix(ov)
 	if cfg.AttentionBias {
-		if m.oBias, err = readTensor(store, attnPfx+"o_proj.bias", hSize); err != nil {
+		if m.oBias, err = readTensor(store, attnPfx+oProjName+".bias", hSize); err != nil {
 			return nil, err
 		}
 	}
@@ -219,5 +224,8 @@ func (m *Model) mlaAttention(layer *llamaLayer, h [][]float64, positions [][3]in
 			return attnWindowStart(pos, layer.slidingWindow, layer.chunkSize), pos + 1
 		},
 	})
+	if layer.attnGateAct != config.AttnGateNone {
+		applyAttnOutputGate(attnOuts, h, layer.attnGateWeight, layer.attnGateAct, layer.attnGatePerElement, nHeads, mlaCfg.VHeadDim, hSize)
+	}
 	return linearBatch(attnOuts, layer.mla.oWeight, layer.mla.oBias, hSize, nHeads*mlaCfg.VHeadDim)
 }
