@@ -122,3 +122,25 @@ ids match.
 | `bge_m3_golden.json` | `scripts/oracle/pin_bge_m3.py` (its forward half; the tokenizer half is still in aikit) | `6dc1183` |
 | `potion_code_golden.json` (aikit's `testdata/golden.json`) | `scripts/oracle/pin_inference.py` (still in aikit) | `6dc1183` |
 | `retrieval_model_golden.json` | `scripts/oracle/pin_retrieval.py` (still in aikit) | `6dc1183` |
+
+## Vision goldens (from goinfer)
+
+| golden in `testdata/` | script | goinfer commit |
+|---|---|---|
+| `siglip_vision_golden.json` (+ `siglip-tiny/`) | `scripts/pin_siglip_vision.py` | `c14d53cef` |
+| `siglip2_naflex_golden.json` (+ `siglip2-naflex-tiny/`) | `scripts/pin_siglip2_naflex_tiny.py` | `c14d53cef` |
+| `pixtral_vision_golden.json` (+ `pixtral-vision-tiny/`) | `scripts/pin_pixtral_vision.py` | `c14d53cef` |
+| `pixtral_projector_golden.json` (+ `pixtral-projector-tiny/config.json`) | `scripts/pin_pixtral_projector.py` | `c14d53cef` |
+| `lfm2vl_projector_golden.json` | `scripts/pin_lfm2vl_tiny.py` | `c14d53cef` |
+
+### LFM2-VL projector options with no committed golden
+
+`lfm2vl_projector_golden.json` has `downsample_factor=2`, `projector_hidden_act="gelu"`, `projector_bias=true`, `projector_use_layernorm=false`, and embeds its weights in JSON. Other options (safetensors loading via `LoadLFM2VLProjector`, `projector_use_layernorm=true`, `projector_bias=false`, `downsample_factor` 1 and 3, `projector_hidden_act` `"silu"` / `"gelu_pytorch_tanh"`) have synthetic tests and were compared once outside the test suite with HF `Lfm2VlMultiModalProjector` (transformers 5.16.1) run in float64 on 3 random models; all agree with refforward to 2.2e-15.
+
+### Pixtral tower and projector options with no committed golden
+
+`pixtral-vision-tiny` has `hidden_act="silu"`, `rope_theta=10000`, `head_dim=16`, and `num_channels=3`; `pixtral_projector_golden.json` has `spatial_merge_size=2`, `projector_hidden_act="gelu"`, `multimodal_projector_bias=false`, and embeds its weights in JSON. Other options (tower: `hidden_act="gelu"`, `rope_theta=1e6`, 1 channel, `head_dim=10`, non-multiple image dimensions, 3 images; projector: safetensors loading via `LoadPixtralProjector`, `multimodal_projector_bias=true`, `spatial_merge_size=3`, `projector_hidden_act` `"silu"` / `"gelu_pytorch_tanh"`, `rms_norm_eps=1e-4`) have synthetic tests and were compared once outside the test suite with HF `PixtralVisionModel` and `Mistral3MultiModalProjector` (transformers 5.16.1) run in float64; all agree with refforward to 7.1e-15 (tower) and 1.3e-15 (projector).
+
+### SigLIP and SigLIP2 NaFlex options with no committed golden
+
+`siglip-tiny` has `hidden_act="gelu_pytorch_tanh"`, `layer_norm_eps=1e-6`, `num_channels=3`, `patch_size=8`, and its golden checks `last_hidden_state` only. `siglip2-naflex-tiny` has `vision_use_head=false`, `num_patches=16`, and `hidden_act="gelu_pytorch_tanh"`. Other options (`hidden_act` `"gelu"` and `"quick_gelu"`, other channel/patch/table sizes and `layer_norm_eps`, and `SiglipMultiheadAttentionPoolingHead` / `Siglip2MultiheadAttentionPoolingHead` `pooler_output` with padding masks) have synthetic tests and were compared once outside the test suite with HF `SiglipVisionModel` and `Siglip2VisionModel` (transformers 5.16.1) run in float64 on 3 random models each; all agree with refforward to 2.0e-15 on both `last_hidden_state` and `pooler_output`.
