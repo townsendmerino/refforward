@@ -33,6 +33,12 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			useRoPE[i] = lt == "sliding_attention"
 		}
 	}
+	if raw.ModelType == "lfm2" {
+		// LFM2 applies RoPE only on full_attention layers; conv layers use short-conv.
+		for i, lt := range layerTypes {
+			useRoPE[i] = lt == "full_attention"
+		}
+	}
 
 	layers := make([]LayerConfig, raw.NumHiddenLayers)
 	for i := range layers {
@@ -45,6 +51,7 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			ChunkSize:         chunks[i],
 			UseRoPE:           useRoPE[i],
 			IsMoE:             isMoE[i],
+			IsShortConv:       layerTypes[i] == "conv",
 		}
 	}
 	if raw.ModelType == "gpt2" {
@@ -162,7 +169,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		switch raw.ModelType {
 		case "olmo3", "smollm3", "qwen3", "spark2_5", "qwen2_5_vl", "cohere2",
 			"qwen2_moe", "flint", "llama4", "laguna",
-			"gemma2", "gemma3", "gemma4":
+			"gemma2", "gemma3", "gemma4", "lfm2":
 		default:
 			return nil, nil, nil, fmt.Errorf("layer_types is not implemented for %q", raw.ModelType)
 		}
@@ -172,6 +179,12 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		for i, lt := range raw.LayerTypes {
 			if lt == "chunked_attention" && raw.ModelType == "llama4" {
 				continue
+			}
+			if raw.ModelType == "lfm2" {
+				if lt == "conv" || lt == "full_attention" {
+					continue
+				}
+				return nil, nil, nil, fmt.Errorf("layer_types[%d] = %q is not implemented for lfm2", i, lt)
 			}
 			if lt != "full_attention" && lt != "sliding_attention" {
 				return nil, nil, nil, fmt.Errorf("layer_types[%d] = %q is not implemented", i, lt)
@@ -412,6 +425,13 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 				windows[i] = sw
 			}
 		}
+
+	case "lfm2":
+		lt, err := resolveLFM2LayerTypes(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		copy(layerTypes, lt)
 
 	case "qwen2":
 		// Qwen2 configs carry sliding_window even when it is off; HF applies it only when

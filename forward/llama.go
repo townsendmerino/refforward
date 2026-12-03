@@ -16,9 +16,10 @@
 // cohere2, gpt2, gemma, gemma2, gemma3 (text), gemma4 (text: dense, MoE, K=V,
 // and E-model PLE/KV-sharing), sparse MoE decoders mixtral, qwen2_moe
 // (implemented with synthetic tests, not yet anchored), qwen3_moe, glm4_moe,
-// flint, llama4 (text), and laguna, plus Multi-head Latent Attention (MLA)
+// flint, llama4 (text), and laguna, Multi-head Latent Attention (MLA)
 // decoders deepseek_v2 (implemented with synthetic tests, not yet anchored),
-// deepseek_v3, and kimi_k2. Family differences map
+// deepseek_v3, and kimi_k2, plus the hybrid short-convolution + attention
+// decoder lfm2. Family differences map
 // onto shared, named mechanisms on llamaLayer: fused, grouped, or zero-copy
 // transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr, gpt2, llama4),
 // learned absolute position embeddings (gpt2), sqrt(hidden) embedding scaling
@@ -28,7 +29,8 @@
 // latent with RMSNorm, decoupled RoPE on qk_rope_head_dim (V2 complex-form
 // pairwise, V3/Kimi rope_interleave pair-to-half-split, or NeoX), separate
 // v_head_dim, and YaRN mscale_all_dim attention scaling (deepseek_v2,
-// deepseek_v3, kimi_k2),
+// deepseek_v3, kimi_k2), per-layer depthwise causal short convolution
+// interleaved with full GQA attention (lfm2),
 // per-layer sliding-window and chunked causal masks (mistral, ministral3, olmo3,
 // smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2, mixtral, qwen2_moe, qwen3_moe,
 // flint, llama4, laguna, gemma2, gemma3, gemma4), learned per-head attention
@@ -41,7 +43,7 @@
 // cohere2, llama4, deepseek_v2) and three-stream M-RoPE in chunked (qwen2_5_vl),
 // interleaved
 // (qwen3_vl), and pairwise (glm_ocr) layouts, per-head (qwen3, qwen3_vl,
-// qwen3_moe, glm4_moe, flint, laguna, gemma3, gemma4), whole-vector (olmo3),
+// qwen3_moe, glm4_moe, flint, laguna, gemma3, gemma4, lfm2), whole-vector (olmo3),
 // and post-RoPE parameter-free L2 (llama4) QK-norm, weightless per-head V-norm
 // and K=V global attention (gemma4), cross-layer KV sharing (gemma4 E-models),
 // RMSNorm vs add-one RMSNorm (gemma, gemma2, gemma3) vs LayerNorm with bias
@@ -101,6 +103,7 @@ type llamaLayer struct {
 	downBias           []float64        // optional bias for down/c_proj (GPT-2)
 	moe                *decoderMoELayer // non-nil on C3/C7 sparse MoE layers
 	mla                *mlaLayer        // non-nil on C7 MLA layers (DeepSeek V2/V3, Kimi K2)
+	shortConv          *shortConvLayer  // non-nil on C8 LFM2 short-convolution layers
 	gemma4MoE          *gemma4MoEBlock  // non-nil on Gemma 4 parallel dense+MoE layers
 	ple                *gemmaPLELayer   // non-nil on Gemma 4 E-model PLE layers
 	layerScalar        float64          // Gemma 4 per-layer output multiplier
@@ -299,12 +302,18 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 			addScaled(x, attnOut, m.cfg.ResidualMultiplier)
 			addScaled(x, mlpOut, m.cfg.ResidualMultiplier)
 		} else {
-			attnOut, ks, vs := m.attention(layer, m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias), positions, srcK, srcV)
+			var opOut, ks, vs [][]float64
+			h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
+			if layer.shortConv != nil {
+				opOut = evalShortConv(layer.shortConv, h, m.cfg.HiddenSize)
+			} else {
+				opOut, ks, vs = m.attention(layer, h, positions, srcK, srcV)
+			}
 			if isKVSource[l] {
 				savedK[l] = ks
 				savedV[l] = vs
 			}
-			addScaled(x, m.normIf(attnOut, layer.attnPostNorm, nil), m.cfg.ResidualMultiplier)
+			addScaled(x, m.normIf(opOut, layer.attnPostNorm, nil), m.cfg.ResidualMultiplier)
 			if layer.gemma4MoE != nil {
 				addScaled(x, evalGemma4ParallelFFN(x, layer, m.cfg), m.cfg.ResidualMultiplier)
 			} else {
