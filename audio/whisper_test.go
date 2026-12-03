@@ -44,7 +44,7 @@ func TestAnchorWhisperTinyEncoder(t *testing.T) {
 
 	const (
 		minCos  = 0.99999
-		maxDiff = 1e-5
+		maxDiff = 2e-4 // the float32 golden is 1.9e-5 (clip6s5) and 1.16e-4 (clip25s) from HF float64, as refforward is
 	)
 	for _, tc := range meta.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
@@ -101,7 +101,7 @@ func TestAnchorWhisperTinyDecoder(t *testing.T) {
 
 	const (
 		minCos  = 0.99999
-		maxDiff = 1e-5
+		maxDiff = 5e-5 // the float32 golden is 2.6e-5 from HF float64, as refforward is
 	)
 	for _, tc := range meta.Cases {
 		t.Run(tc.Name, func(t *testing.T) {

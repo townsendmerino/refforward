@@ -175,6 +175,27 @@ unnoticed: the sign of the padded-position embedding add and a normalizer sum in
 by the goldens), and the option-count range in `heads/jev.go`. Everything else flipped was caught: `vision/ops.go`, both projectors
 and `forward/kda.go` had no survivors, and the other survivors were `<` versus `<=` on lengths and ids.
 
+### Float32 goldens that exceed 1e-5
+
+Seven comparisons of tiny vision and audio goldens miss 1e-5 and have their own bars. For each, HF transformers 5.19.0 run in
+float64 (float32 casts raised to float64) is exactly as far from the golden as refforward is, and agrees with refforward to
+between 1e-14 and 6e-14; an unpatched float32 HF run on the same machine is 1e-6 to 5.5e-5 from the golden, so that much is
+float32 noise in the golden. The cosines are 1.0000000000.
+
+| anchor | max abs diff | bar |
+|---|---|---|
+| `qwen35vl-vision-tiny` s3 (pooler_output) | 1.018e-5 | 2e-5 |
+| `glm-ocr-vision-tiny` s4 (pooler_output) | 1.428e-5 | 2e-5 |
+| `gemma4-vision-tiny` pooled | 1.139e-5 | 2e-5 |
+| `whisper-tiny-rand` encoder, 6.5 s clip | 1.909e-5 | 2e-4 |
+| `whisper-tiny-rand` encoder, 25 s clip | 1.159e-4 | 2e-4 |
+| `whisper-tiny-rand` decoder logits, 6.5 s clip | 2.590e-5 | 5e-5 |
+| `whisper-tiny-rand` decoder logits, 25 s clip | 2.478e-5 | 5e-5 |
+
+refforward keeps no Python, so the comparison script is not committed. The method is the one described for Gemma 3 270M and
+LFM2.5-2.6B above: load the same tiny checkpoint in HF with `dtype=torch.float64`, shim `torch.float` and `torch.float32` to
+`torch.float64` in the model module and in `transformers.modeling_rope_utils`, and feed it the inputs stored in the golden.
+
 ## Encoder goldens (from aikit, in `testdata/aikit/`)
 
 | golden | script | aikit commit |

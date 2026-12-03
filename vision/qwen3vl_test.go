@@ -88,7 +88,7 @@ func TestAnchorQwen35VLVisionTiny(t *testing.T) {
 
 	checkAnchorBar(t, "qwen35vl-vision-tiny s1 (embeddings)", flatten2D(out.Embeddings), g.S1)
 	checkAnchorBar(t, "qwen35vl-vision-tiny s2 (last_hidden_state)", flatten2D(out.LastHiddenState), g.S2)
-	checkAnchorBar(t, "qwen35vl-vision-tiny s3 (pooler_output)", flatten2D(out.PoolerOutput), g.S3)
+	checkAnchorBarAt(t, "qwen35vl-vision-tiny s3 (pooler_output)", flatten2D(out.PoolerOutput), g.S3, 2e-5) // golden is 1.02e-5 from HF float64, as refforward is
 }
 
 type qwen3VLVisionGolden struct {

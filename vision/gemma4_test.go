@@ -68,7 +68,7 @@ func TestAnchorGemma4VisionTiny(t *testing.T) {
 		t.Fatalf("projected shape [%d, %d] != %v", len(out.Projected), len(out.Projected[0]), g.ProjectedShape)
 	}
 
-	checkAnchorBar(t, "gemma4-vision-tiny pooled", flatten2D(out.LastHiddenState), g.Pooled)
+	checkAnchorBarAt(t, "gemma4-vision-tiny pooled", flatten2D(out.LastHiddenState), g.Pooled, 2e-5) // golden is 1.14e-5 from HF float64, as refforward is
 	checkAnchorBar(t, "gemma4-vision-tiny projected", flatten2D(out.Projected), g.Projected)
 }
 

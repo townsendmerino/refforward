@@ -67,7 +67,7 @@ func TestAnchorGlmOcrVisionTiny(t *testing.T) {
 	checkAnchorBar(t, "glm-ocr-vision-tiny s1 (patch_embed)", flatten2D(out.PatchEmbed), g.S1)
 	checkAnchorBar(t, "glm-ocr-vision-tiny s2 (post_layernorm)", flatten2D(out.PostLayerNorm), g.S2)
 	checkAnchorBar(t, "glm-ocr-vision-tiny s3 (downsample)", flatten2D(out.LastHiddenState), g.S3)
-	checkAnchorBar(t, "glm-ocr-vision-tiny s4 (pooler_output)", flatten2D(out.PoolerOutput), g.S4)
+	checkAnchorBarAt(t, "glm-ocr-vision-tiny s4 (pooler_output)", flatten2D(out.PoolerOutput), g.S4, 2e-5) // golden is 1.43e-5 from HF float64, as refforward is
 }
 
 func TestParseGlmOcrConfigAndRejections(t *testing.T) {

@@ -33,16 +33,20 @@ func maxAbsDiff(a, b []float64) float64 {
 
 func checkAnchorBar(t *testing.T, label string, got, want []float64) (cos, diff float64) {
 	t.Helper()
+	return checkAnchorBarAt(t, label, got, want, 1e-5)
+}
+
+// checkAnchorBarAt is checkAnchorBar with an explicit max-abs-diff bar, for a float32 golden
+// whose own rounding exceeds 1e-5 (docs/anchors.md, "Float32 goldens that exceed 1e-5").
+func checkAnchorBarAt(t *testing.T, label string, got, want []float64, maxDiff float64) (cos, diff float64) {
+	t.Helper()
 	if len(got) != len(want) {
 		t.Fatalf("%s: len(got)=%d != len(want)=%d", label, len(got), len(want))
 	}
 	cos = cosine(got, want)
 	diff = maxAbsDiff(got, want)
 	t.Logf("%s: len=%d cosine=%.10f max_abs_diff=%.3e", label, len(got), cos, diff)
-	const (
-		minCos  = 0.99999
-		maxDiff = 1e-5
-	)
+	const minCos = 0.99999
 	if cos < minCos {
 		t.Errorf("%s: cosine=%.10f < %.5f (max_abs_diff=%.3e)", label, cos, minCos, diff)
 	}
