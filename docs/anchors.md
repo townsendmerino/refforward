@@ -222,8 +222,8 @@ LFM2.5-2.6B above: load the same tiny checkpoint in HF with `dtype=torch.float64
 |---|---|---|
 | `dflash_qwen3_4b_golden.json`, `dflash_qwen3_4b_ref.safetensors` (z-lab/Qwen3-4B-DFlash-b16, opt-in) | `scripts/pin_dflash_trace.py` | `c14d53cef` |
 | `dspark_qwen3_4b_golden.json`, `dspark_qwen3_4b_ref.safetensors` (deepseek-ai/dspark_qwen3_4b_block7, opt-in) | `scripts/pin_dspark_trace.py` | `c14d53cef` |
-| `clef-tiny/golden.json` (+ `clef-tiny/joint_head.safetensors`, `joint_head_config.json`; opt-in hidden anchor) | `scripts/pin_clef_e2e_tiny.py` | `c14d53cef` |
-| `jev_head_tiny_golden.json` (+ `jev-tiny/head.safetensors`, `judge_config.json`, `calibration.json`, `adapter/`) | `scripts/pin_decisions_head_tiny.py` | `c14d53cef` |
+| `clef-tiny/golden.json` (+ `clef-tiny/joint_head.safetensors`, `joint_head_config.json`, `qwen3_5-tiny-normw/`) | `scripts/pin_clef_e2e_tiny.py` | `c14d53cef` |
+| `jev_head_tiny_golden.json` (+ `jev-tiny/head.safetensors`, `judge_config.json`, `calibration.json`, `adapter/`, `qwen3_5-tiny/`) | `scripts/pin_decisions_head_tiny.py` | `c14d53cef` |
 
 ### C11 anchoring notes
 

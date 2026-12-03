@@ -163,6 +163,7 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 
 	return &Model{
 		cfg:           cfg,
+		basePfx:       basePfx,
 		store:         store,
 		embedTokens:   embed,
 		posEmbed:      posEmbed,

@@ -155,6 +155,7 @@ type llamaLayer struct {
 // safetensors views and small 1D vectors (norms, biases) decoded to float64.
 type Model struct {
 	cfg           config.Llama
+	basePfx       string
 	store         *safetensors.Store
 	embedTokens   safetensors.View
 	posEmbed      safetensors.View // learned absolute position embeddings (GPT-2 wpe)

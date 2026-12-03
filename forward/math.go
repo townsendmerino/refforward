@@ -106,6 +106,13 @@ func layerNorm(x, w, b []float64, eps float64) []float64 {
 //   - Transposed (transposed): the underlying tensor is stored row-major as
 //     [inDim, storedCols] (e.g. GPT-2 Conv1D); logical row r is stored column
 //     colOffset + r, read without transposing in memory.
+type loraTerm struct {
+	a     safetensors.View // [rank, inDim]
+	b     weightMatrix     // [outDim, rank]
+	rank  int
+	scale float64
+}
+
 type weightMatrix struct {
 	view        safetensors.View
 	blockRows   int
@@ -114,6 +121,7 @@ type weightMatrix struct {
 	transposed  bool
 	storedCols  int
 	colOffset   int
+	lora        *loraTerm
 }
 
 // contigMatrix uses v's rows in order.
@@ -240,26 +248,42 @@ func linearBatchParallel(xs [][]float64, w weightMatrix, bias []float64, outDim,
 
 	if workers <= 1 || outDim == 1 {
 		runRows(0, outDim)
-		return ys
-	}
-	workers = min(workers, outDim)
+	} else {
+		workers = min(workers, outDim)
 
-	base := outDim / workers
-	rem := outDim % workers
+		base := outDim / workers
+		rem := outDim % workers
 
-	var wg sync.WaitGroup
-	start := 0
-	for worker := range workers {
-		n := base
-		if worker < rem {
-			n++
+		var wg sync.WaitGroup
+		start := 0
+		for worker := range workers {
+			n := base
+			if worker < rem {
+				n++
+			}
+			lo, hi := start, start+n
+			wg.Go(func() { runRows(lo, hi) })
+			start = hi
 		}
-		lo, hi := start, start+n
-		wg.Go(func() { runRows(lo, hi) })
-		start = hi
+		wg.Wait()
 	}
-	wg.Wait()
+	if w.lora != nil {
+		applyLoRATerm(xs, ys, w.lora, outDim, inDim, workers)
+	}
 	return ys
+}
+
+func applyLoRATerm(xs, ys [][]float64, lt *loraTerm, outDim, inDim, workers int) {
+	lat := linearBatchParallel(xs, contigMatrix(lt.a), nil, lt.rank, inDim, 1)
+	delta := linearBatchParallel(lat, lt.b, nil, outDim, lt.rank, workers)
+	sc := lt.scale
+	for pos := range ys {
+		y := ys[pos]
+		d := delta[pos]
+		for r := range outDim {
+			y[r] += float64(sc * d[r])
+		}
+	}
 }
 
 // dot returns the sum of a[i]*b[i], summed in index order.

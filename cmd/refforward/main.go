@@ -57,6 +57,25 @@
 // `out`, `embeds`, `embed_rms`, `text_logits`, `text_cont`, `clip_logits`,
 // `clip_cont`, `n_soft`, `sub`, `blocks`, `embed`; defaults per kind), and
 // writing a deterministic `.zip`, `.json`, or `.json.gz` golden.
+//
+// `refforward head` runs an auxiliary head or speculative block drafter
+// (`clef`, `jev`, `dflash`, `dspark`; auto-detected from `-ckpt` or selected
+// with `-kind`) on an inputs JSON (`.json`/`.json.gz`: `{"meta": {...},
+// "items"|"cases"|"traces": [...], "key_order"?: [...], "item_key_order"?:
+// [...], "array_output"?: bool}`), copying `meta` and per-item passthrough
+// fields verbatim in exact key order (validating known config fields against
+// the checkpoint and guarding `drafted_text` against `expect_drafted_ids`),
+// computing the per-item fields selected by `-emit` (`name=quantity` pairs:
+// `logits`, `probs`, `n_tokens`, `temperature`, `tensors`, `drafted_ids`,
+// `draft_logits_topk`, `draft_logits_pos0_first64`, `confidence_logits`,
+// `markov_topk`, `base_logits_pos0_first64`; defaults per kind), and writing
+// deterministic JSON (`.json`/`.json.gz`) plus optional companion outputs via
+// `-ref-out` (`.safetensors` for `dflash`/`dspark` or `<tag>.hidden.f32` /
+// `<tag>.rows.f32` directory for isolated `clef`). Optional `-backbone` runs
+// a causal decoder backbone (`clef` / `jev`, with automatic unmerged PEFT LoRA
+// from `-adapter` or `adapter_subfolder` unless `-no-adapter` is set) or
+// supplies target `lm_head.weight` / `embed_tokens.weight` (`dflash`);
+// optional `-ref-in` supplies precomputed hidden states or context tensors.
 package main
 
 import (
@@ -95,6 +114,8 @@ func main() {
 			args, run = args[1:], runVision
 		case "audio":
 			args, run = args[1:], runAudio
+		case "head":
+			args, run = args[1:], runHead
 		}
 	}
 	if err := run(args, os.Stderr); err != nil {
