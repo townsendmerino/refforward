@@ -179,7 +179,8 @@ func layerNorm(x, w, b []float64, eps float64) []float64 {
 	return y
 }
 
-// rmsNorm computes y_i = (x_i / sqrt(mean(x^2) + eps)) * w_i.
+// rmsNorm computes y_i = (x_i / sqrt(mean(x^2) + eps)) * w_i. w may be nil
+// for weightless RMSNorm (for example Gemma 4 vision v_norm and embedder norm).
 func rmsNorm(x, w []float64, eps float64) []float64 {
 	var sumSq float64
 	for _, v := range x {
@@ -188,7 +189,11 @@ func rmsNorm(x, w []float64, eps float64) []float64 {
 	invRMS := 1.0 / math.Sqrt(sumSq/float64(len(x))+eps)
 	y := make([]float64, len(x))
 	for i, v := range x {
-		y[i] = v * invRMS * w[i]
+		val := v * invRMS
+		if w != nil {
+			val *= w[i]
+		}
+		y[i] = val
 	}
 	return y
 }
@@ -214,19 +219,26 @@ func softmaxInPlace(x []float64) {
 // NaFlex attention, block-diagonal multi-image attention, and cross-attention.
 type attnSpec struct {
 	nHeads   int
+	nKVHeads int // optional; 0 defaults to nHeads (MHA)
 	headDim  int
 	scale    float64
 	keyMask  []bool                    // optional [kvLen]: false keys are masked (-inf)
 	keyRange func(qPos int) (int, int) // optional half-open key range [start, end); nil means [0, len(ks))
 }
 
-// attendHeads computes multi-head scaled dot-product attention over prepared
-// queries [qLen][nHeads*headDim] and keys/values [kvLen][nHeads*headDim].
-// Returns concatenated head outputs [qLen][nHeads*headDim].
+// attendHeads computes multi-head or grouped-query scaled dot-product attention
+// over prepared queries [qLen][nHeads*headDim] and keys/values
+// [kvLen][nKVHeads*headDim]. Returns concatenated head outputs
+// [qLen][nHeads*headDim].
 func attendHeads(qs, ks, vs [][]float64, spec attnSpec) [][]float64 {
 	qLen := len(qs)
 	kvLen := len(ks)
 	nHeads := spec.nHeads
+	nKVHeads := spec.nKVHeads
+	if nKVHeads == 0 {
+		nKVHeads = nHeads
+	}
+	kvGroup := nHeads / nKVHeads
 	headDim := spec.headDim
 	out := make([][]float64, qLen)
 
@@ -240,6 +252,7 @@ func attendHeads(qs, ks, vs [][]float64, spec attnSpec) [][]float64 {
 		scores := make([]float64, span)
 		for hd := range nHeads {
 			lo := hd * headDim
+			kvLo := (hd / kvGroup) * headDim
 			qHead := qs[pos][lo : lo+headDim]
 			valid := 0
 			for k := range span {
@@ -247,7 +260,7 @@ func attendHeads(qs, ks, vs [][]float64, spec attnSpec) [][]float64 {
 					scores[k] = math.Inf(-1)
 					continue
 				}
-				scores[k] = dot(qHead, ks[start+k][lo:lo+headDim]) * spec.scale
+				scores[k] = dot(qHead, ks[start+k][kvLo:kvLo+headDim]) * spec.scale
 				valid++
 			}
 			if valid == 0 {
@@ -259,7 +272,7 @@ func attendHeads(qs, ks, vs [][]float64, spec attnSpec) [][]float64 {
 				if w == 0 {
 					continue
 				}
-				vHead := vs[start+k][lo : lo+headDim]
+				vHead := vs[start+k][kvLo : kvLo+headDim]
 				for d := range headDim {
 					outHead[d] += float64(w * vHead[d])
 				}
