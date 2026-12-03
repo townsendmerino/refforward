@@ -56,6 +56,10 @@ per architecture.
   fixtures, and opt-in real/backbone-hidden anchors; released drafter and 9B decision-model
   checkpoints are not on this machine and `qwen3_5` backbone integration waits on C8 DeltaNet).
   Each family ships with its own HF anchor golden.
+  (`lfm2` short-convolution + attention — done and anchored; Mamba-2, DeltaNet, KDA, looped
+  ahead), C9 vision encoders & projectors (package `vision`: `siglip`, `siglip2_naflex`,
+  `pixtral` tower & projector, `lfm2_vl` projector — done and anchored; Qwen2.5-VL, Qwen3-VL /
+  3.5, GLM-OCR, and Gemma 4 vision towers ahead), and audio towers. Each family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.
