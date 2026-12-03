@@ -95,6 +95,14 @@ and no committed HF golden. They were also compared once, outside the test suite
 `norm_eps`. All agree with refforward to 3.0e-14 on the last-token logits. An explicit null `block_ffn_dim_multiplier` is
 covered by the synthetic test only: that transformers version's config refuses it.
 
+### LFM2.5-2.6B bar
+
+The released LFM2.5-2.6B (logits up to 19.6, 30 layers, bf16 weights) is held to 5e-5 instead of 1e-5. On the 5-token prompt
+of `lfm2_real_golden.json.gz`, HF transformers 5.12.0 with its float32 casts raised to float64 is 3.736e-5 from the golden at
+worst, the same distance as refforward, and agrees with refforward to 2.3e-13. A second float32 run of HF on another
+machine is 3.5e-5 from the golden, so that much is float32 noise in the golden itself. The argmax and all 8 continuation
+ids match.
+
 ## Encoder goldens (from aikit, in `testdata/aikit/`)
 
 | golden | script | aikit commit |

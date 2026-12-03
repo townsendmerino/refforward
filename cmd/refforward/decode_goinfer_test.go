@@ -426,7 +426,7 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 			nNew:          8,
 			emit:          emitTextVocab,
 			needsKeyOrder: true,
-			logitMaxDiff:  1e-5,
+			logitMaxDiff:  5e-5,
 		},
 		{
 			name:          "gpt2_forward",

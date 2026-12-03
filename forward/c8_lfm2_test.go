@@ -101,7 +101,9 @@ func TestAnchorLFM2RealOptIn(t *testing.T) {
 	if cos < minCos {
 		t.Errorf("cosine(last_logits) = %.10f < %.5f (max_abs_diff=%.3e)", cos, minCos, diff)
 	}
-	const maxDiff = 1e-5
+	// The float32 golden is itself 3.7e-5 from HF run in float64, the distance refforward is
+	// (docs/anchors.md, "LFM2.5-2.6B bar").
+	const maxDiff = 5e-5
 	if diff > maxDiff {
 		t.Errorf("max_abs_diff(last_logits) = %.3e > %.0e (cosine=%.10f)", diff, maxDiff, cos)
 	}
