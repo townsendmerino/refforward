@@ -10,7 +10,7 @@ import (
 )
 
 func rejectCrossMoEFields(raw *rawLlamaConfig) error {
-	isDeepSeekStyle := raw.ModelType == "glm4_moe" || raw.ModelType == "deepseek_v2" || raw.ModelType == "deepseek_v3" || raw.ModelType == "kimi_k2"
+	isDeepSeekStyle := raw.ModelType == "glm4_moe" || raw.ModelType == "deepseek_v2" || raw.ModelType == "deepseek_v3" || raw.ModelType == "kimi_k2" || raw.ModelType == "bailing_hybrid"
 	isGroupSigmoidMoE := isDeepSeekStyle || raw.ModelType == "nemotron_h"
 	if !isDeepSeekStyle && raw.FirstKDenseReplace != nil {
 		return fmt.Errorf("first_k_dense_replace is only implemented for glm4_moe, deepseek_v2, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
@@ -29,7 +29,7 @@ func rejectCrossMoEFields(raw *rawLlamaConfig) error {
 			return fmt.Errorf("routed_scaling_factor is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, and nemotron_h, not %q", raw.ModelType)
 		}
 	}
-	if raw.ModelType != "glm4_moe" && raw.ModelType != "deepseek_v3" && raw.ModelType != "kimi_k2" {
+	if raw.ModelType != "glm4_moe" && raw.ModelType != "deepseek_v3" && raw.ModelType != "kimi_k2" && raw.ModelType != "bailing_hybrid" {
 		if raw.NumMTPLayers != nil {
 			return fmt.Errorf("num_mtp_layers is only supported for glm4_moe, deepseek_v3, and kimi_k2, not %q", raw.ModelType)
 		}

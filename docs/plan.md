@@ -60,6 +60,9 @@ per architecture.
   ahead), C9 vision encoders & projectors (package `vision`: `siglip`, `siglip2_naflex`,
   `pixtral` tower & projector, `lfm2_vl` projector — done and anchored; Qwen2.5-VL, Qwen3-VL /
   3.5, GLM-OCR, and Gemma 4 vision towers ahead), and audio towers. Each family ships with its own HF anchor golden.
+  (`lfm2` short-convolution + attention — done and anchored; `bailing_hybrid` Kimi Delta
+  Attention + MLA — done and anchored against its hand-assembled oracle and fla's
+  `naive_recurrent_kda`; Mamba-2, DeltaNet, looped ahead), and vision / audio towers. Each family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.
@@ -116,6 +119,10 @@ per architecture.
      goldens, one of them the released Gemma 3 270M, `deepseek_tiny_text` / `kimi_tiny_text`,
      `lfm2_tiny_text` / `lfm2_real`, `granite_tiny_text`, and `nemotron_tiny_text` /
      `nemotron3nano_tiny_text`); only the
+     no-subcommand CLI output unchanged. This covers 42 of 44 anchored goinfer decoder goldens
+     (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, `qwen3_real`, 10 Gemma 1–4 decoder
+     goldens, one of them the released Gemma 3 270M, `deepseek_tiny_text` / `kimi_tiny_text`,
+     `lfm2_tiny_text` / `lfm2_real`, and `bailing_hybrid_forward`); only the
      standalone `glm_ocr_rope` op golden (no checkpoint/forward) and `flint_tiny`'s embedded
      no-subcommand CLI output unchanged. This covers 46 of 49 anchored goinfer decoder goldens
      (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, `qwen3_real`, 10 Gemma 1–4 decoder

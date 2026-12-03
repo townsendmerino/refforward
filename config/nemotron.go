@@ -401,8 +401,8 @@ func rejectNemotronHOnlyFields(raw *rawLlamaConfig) error {
 		return fmt.Errorf("use_conv_bias is only implemented for nemotron_h, not %q", raw.ModelType)
 	case raw.UseBias != nil:
 		return fmt.Errorf("use_bias is only implemented for nemotron_h, not %q", raw.ModelType)
-	case raw.MoESharedExpertIntermediateSize != nil:
-		return fmt.Errorf("moe_shared_expert_intermediate_size is only implemented for nemotron_h, not %q", raw.ModelType)
+	case raw.MoESharedExpertIntermediateSize != nil && raw.ModelType != "bailing_hybrid":
+		return fmt.Errorf("moe_shared_expert_intermediate_size is only implemented for bailing_hybrid and nemotron_h, not %q", raw.ModelType)
 	case raw.MoELatentSize != nil:
 		return fmt.Errorf("moe_latent_size is only implemented for nemotron_h, not %q", raw.ModelType)
 	case raw.TimeStepMin != nil && raw.ModelType != "granitemoehybrid":

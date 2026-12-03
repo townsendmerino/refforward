@@ -67,6 +67,8 @@ the commit given here: `git show <commit>:<path>`.
 | `qwen3_5_tiny_text_golden.json` (+ `qwen3_5-tiny/`) | `scripts/pin_qwen3_5_forward.py` | `c14d53cef` |
 | `qwen3_5_moe_tiny_text_golden.json` (+ `qwen3_5_moe-tiny/`) | `scripts/pin_qwen3_5_forward.py` (`--moe`) | `c14d53cef` |
 | `olmo_hybrid_forward_golden.json` (+ `olmo_hybrid-tiny/`; `_full.json` gitignored in goinfer) | `scripts/pin_olmo_hybrid_tiny.py` | `c14d53cef` |
+| `kda_rehearsal_golden.json` (fla-org `naive_kda_lowerbound_gate` + `naive_recurrent_kda` op oracle) | `scripts/pin_kda_rehearsal.py` | `c14d53cef` |
+| `bailing_hybrid_forward_golden.json` (+ `bailing_hybrid-tiny/`, hand-assembled oracle; full logits in gitignored goinfer `testdata/bailing_hybrid_forward_full.json`) | `scripts/pin_bailing_hybrid_tiny.py` | `c14d53cef` |
 
 ### EmbeddingGemma 2 bars
 
@@ -147,6 +149,24 @@ tied embeddings, non-zero add-one norm weights, multimodal wrapper `model.langua
 the test suite, with HF's modelling code run in float64 on random 3–4 layer models: `qwen3_next`, `qwen3_5`, and
 `qwen3_5_moe` (transformers 5.16.1) agree with refforward to 1.4e-16, and `olmo_hybrid` (transformers 5.19.0) agrees with
 refforward to 6.2e-16 on the last-token logits.
+### bailing_hybrid hand-assembled anchor and options with no committed golden
+
+`bailing_hybrid_forward_golden.json` and `bailing_hybrid-tiny/` are **hand-assembled**, not produced by Hugging Face
+`transformers` modelling code: `inclusionAI/Ling-3.0-tiny`'s `modeling_bailing_moe_v3.py` imports `fla.ops.kda` (which
+transitively imports Triton), so `scripts/pin_bailing_hybrid_tiny.py` assembles the model around `fla-org/flash-linear-attention`'s
+verbatim `naive_kda_lowerbound_gate` and `naive_recurrent_kda` reference (also pinned standalone in `kda_rehearsal_golden.json`
+by `scripts/pin_kda_rehearsal.py` and transcribed independently in NumPy in `scripts/kda_oracle.py`).
+
+`bailing_hybrid-tiny` covers 3 KDA + 1 MLA layers (`layer_group_size=4`), `short_conv_kernel_size=4`, `head_dim=8`,
+q-LoRA MLA with `rope_interleave=true` and `gated_attention_proj_granularity_type="head_wise"`, and DeepSeek-V3-style
+sigmoid MoE (`top_k=2`, shared expert). Options not covered by the tiny fixture — tail MLA layers when
+`num_hidden_layers` is not a multiple of `layer_group_size`, decoupled `head_dim != qk_rope_head_dim`, direct `q_proj`
+(`q_lora_rank=null`), `rope_interleave=false`, ungated MLA, `top_k=1` (no renormalization), `num_shared_experts=0`,
+rectangular `K != V` with GVA and non-zero initial state, and other conv kernel sizes and decay lower bounds — have
+synthetic tests in `forward/c8_kda_synth_test.go`. `bailing_hybrid-tiny` plus 3 random small configs (tail MLA with
+decoupled `head_dim`, ungated MLA with `top_k=1` and `short_conv_kernel_size=5` on a 3-token prompt, and all-MLA
+`layer_group_size=1`) were also compared once against `pin_bailing_hybrid_tiny.py` with its float32 casts raised to
+float64; all 4 agree with refforward to 1.6e-15 on the last-token logits.
 
 ## Encoder goldens (from aikit, in `testdata/aikit/`)
 

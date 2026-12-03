@@ -33,8 +33,9 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			useRoPE[i] = lt == "sliding_attention"
 		}
 	}
-	if raw.ModelType == "lfm2" {
-		// LFM2 applies RoPE only on full_attention layers; conv layers use short-conv.
+	if raw.ModelType == "lfm2" || raw.ModelType == "bailing_hybrid" {
+		// LFM2 and bailing_hybrid apply RoPE only on full_attention (GQA/MLA)
+		// layers; conv and KDA layers do not use RoPE.
 		for i, lt := range layerTypes {
 			useRoPE[i] = lt == "full_attention"
 		}
@@ -61,6 +62,7 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			IsMamba2:          layerTypes[i] == "linear_attention" && (raw.ModelType == "granitemoehybrid" || raw.ModelType == "nemotron_h"),
 			IsMLPOnly:         layerTypes[i] == "mlp",
 			IsDeltaNet:        layerTypes[i] == "linear_attention" && isDeltaNetModelType(raw.ModelType),
+			IsKDA:             layerTypes[i] == "kda",
 		}
 	}
 	if raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h" {

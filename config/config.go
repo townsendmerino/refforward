@@ -167,6 +167,9 @@ type LayerConfig struct {
 	// Llama.NormPlacement except on olmo_hybrid, where linear_attention layers
 	// use NormPre and full_attention layers use NormPostOnly).
 	NormPlacement NormPlacement
+	// IsKDA reports whether this layer uses Kimi Delta Attention instead of
+	// Multi-head Latent Attention (bailing_hybrid).
+	IsKDA bool
 }
 
 // Llama holds the resolved hyperparameters for a causal decoder (llama, qwen2,
@@ -175,7 +178,7 @@ type LayerConfig struct {
 // qwen3_vl, cohere, cohere2, gpt2, gemma, gemma2, gemma3, gemma4, sparse MoE
 // decoders mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna,
 // MLA decoders deepseek_v2, deepseek_v3, kimi_k2, hybrid short-convolution
-// decoder lfm2, and Mamba-2 hybrids granitemoehybrid and nemotron_h).
+// decoder lfm2, Mamba-2 hybrids granitemoehybrid and nemotron_h, Gated DeltaNet hybrids, and bailing_hybrid).
 type Llama struct {
 	ModelType             string
 	VocabSize             int
@@ -231,6 +234,7 @@ type Llama struct {
 	ShortConv          ShortConvConfig
 	Mamba2             Mamba2Config
 	DeltaNet           DeltaNetConfig
+	KDA                KDAConfig
 	Layers             []LayerConfig
 }
 
@@ -262,9 +266,9 @@ func Parse(data []byte) (Llama, error) {
 		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna",
 		"gemma", "gemma2", "gemma3", "gemma4",
 		"deepseek_v2", "deepseek_v3", "kimi_k2",
-		"lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid":
+		"lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid", "bailing_hybrid":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h, qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h, qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid, bailing_hybrid)", raw.ModelType)
 	}
 
 	logitScale, err := resolveC5Fields(&raw)
@@ -284,6 +288,10 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, err
 	}
 	if err := normalizeGraniteMoeHybridRaw(&raw); err != nil {
+		return Llama{}, err
+	}
+	kdaCfg, err := resolveBailingHybridFields(&raw)
+	if err != nil {
 		return Llama{}, err
 	}
 	hiddenAct, err := resolveHiddenAct(&raw)
@@ -381,7 +389,7 @@ func Parse(data []byte) (Llama, error) {
 			attnBias = *raw.AttentionBias
 		}
 	}
-	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr" || raw.ModelType == "mixtral" || isGemmaModelType(raw.ModelType) || raw.ModelType == "lfm2" || raw.ModelType == "nemotron_h") {
+	if attnBias && (raw.ModelType == "phi3" || raw.ModelType == "internlm2" || raw.ModelType == "mistral" || raw.ModelType == "ministral3" || raw.ModelType == "spark2_5" || raw.ModelType == "glm_ocr" || raw.ModelType == "mixtral" || isGemmaModelType(raw.ModelType) || raw.ModelType == "lfm2" || raw.ModelType == "nemotron_h" || raw.ModelType == "bailing_hybrid") {
 		return Llama{}, fmt.Errorf("attention_bias=true is not implemented for %s", raw.ModelType)
 	}
 	if !attnBias && (raw.ModelType == "qwen2_5_vl" || raw.ModelType == "gpt2") {
@@ -531,6 +539,7 @@ func Parse(data []byte) (Llama, error) {
 		ShortConv:               shortConvCfg,
 		Mamba2:                  mamba2Cfg,
 		DeltaNet:                deltaNetCfg,
+		KDA:                     kdaCfg,
 		Layers:                  layers,
 	}, nil
 }

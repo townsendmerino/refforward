@@ -100,12 +100,22 @@ func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
 		}
 		return act != AttnGateNone, act, nil
 	}
-	if raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" {
+	if raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" || raw.ModelType == "bailing_hybrid" {
 		if raw.HeadwiseAttnOutputGate != nil && *raw.HeadwiseAttnOutputGate {
 			return false, AttnGateNone, fmt.Errorf("headwise_attn_output_gate=true is only implemented for spark2_5, not %q", raw.ModelType)
 		}
 		if raw.GateAttnActMode != "" {
 			return false, AttnGateNone, fmt.Errorf("gate_attn_act_mode=%q is only implemented for spark2_5, not %q", raw.GateAttnActMode, raw.ModelType)
+		}
+		if raw.ModelType == "bailing_hybrid" {
+			switch raw.GatedAttnProjGranularityType {
+			case "", "none":
+				return false, AttnGateNone, nil
+			case "head_wise":
+				return true, AttnGateSigmoid, nil
+			default:
+				return false, AttnGateNone, fmt.Errorf("gated_attention_proj_granularity_type=%q is not implemented for bailing_hybrid (only head_wise or none)", raw.GatedAttnProjGranularityType)
+			}
 		}
 		if raw.AttnOutputGate != nil && !*raw.AttnOutputGate {
 			return false, AttnGateNone, fmt.Errorf("attn_output_gate=false is not implemented for %s", raw.ModelType)

@@ -22,7 +22,7 @@
 // attention), granitemoehybrid (Mamba-2 + attention + MoE/shared MLP),
 // nemotron_h (single-op Mamba-2 / NoPE attention / non-gated relu^2 MLP & MoE),
 // and qwen3_next, qwen3_5 (text), qwen3_5_moe (text) and olmo_hybrid (Gated DeltaNet +
-// attention). Family differences map
+// attention), and bailing_hybrid (Kimi Delta Attention + MLA). Family differences map
 // onto shared, named mechanisms on llamaLayer: fused, grouped, or zero-copy
 // transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr, gpt2, llama4),
 // learned absolute position embeddings (gpt2), sqrt(hidden) embedding scaling
@@ -44,6 +44,14 @@
 // optional negative-eigenvalue write-gate scaling, sequential gated delta-rule
 // recurrence, and per-head gated RMSNorm) interleaved with full GQA attention
 // (qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid),
+// pairwise, V3/Kimi/bailing_hybrid rope_interleave pair-to-half-split, or NeoX),
+// separate v_head_dim, optional head-wise sigmoid output gating (bailing_hybrid),
+// and YaRN mscale_all_dim attention scaling (deepseek_v2,
+// deepseek_v3, kimi_k2, bailing_hybrid), per-layer depthwise causal short
+// convolution interleaved with full GQA attention (lfm2), per-layer Kimi Delta
+// Attention with per-stream causal conv+SiLU, L2 QK norm, lower-bound per-channel
+// decay, sequential delta-rule recurrence, and sigmoid-gated RMSNorm interleaved
+// with MLA (bailing_hybrid),
 // per-layer sliding-window and chunked causal masks (mistral, ministral3, olmo3,
 // smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2, mixtral, qwen2_moe, qwen3_moe,
 // flint, llama4, laguna, gemma2, gemma3, gemma4), learned per-head attention
@@ -125,6 +133,7 @@ type llamaLayer struct {
 	gemma4MoE          *gemma4MoEBlock     // non-nil on Gemma 4 parallel dense+MoE layers
 	ple                *gemmaPLELayer      // non-nil on Gemma 4 E-model PLE layers
 	layerScalar        float64             // Gemma 4 per-layer output multiplier
+	kda                *kdaLayer           // non-nil on C8 bailing_hybrid KDA layers
 
 	numHeads         int                // per-layer query head count (Laguna supports varying head counts)
 	numKVHeads       int                // per-layer KV head count (Gemma 4 global layers)
@@ -342,6 +351,8 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 				opOut = evalMamba2(layer.mamba2, h, m.cfg.HiddenSize)
 			} else if layer.deltaNet != nil {
 				opOut = evalGatedDeltaNet(layer.deltaNet, h, m.cfg.HiddenSize, m.cfg.HiddenAct)
+			} else if layer.kda != nil {
+				opOut = evalKDA(layer.kda, h, m.cfg.HiddenSize, m.cfg.RMSNormEps)
 			} else {
 				opOut, ks, vs = m.attention(layer, h, positions, srcK, srcV)
 			}

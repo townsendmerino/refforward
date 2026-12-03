@@ -179,6 +179,14 @@ type rawLlamaConfig struct {
 	LinearNumKeyHeads     *int  `json:"linear_num_key_heads"`
 	LinearNumValueHeads   *int  `json:"linear_num_value_heads"`
 	LinearAllowNegEigval  *bool `json:"linear_allow_neg_eigval"`
+	// C8 Kimi Delta Attention hybrid (bailing_hybrid) fields.
+	LayerGroupSize               *int     `json:"layer_group_size"`
+	ShortConvKernelSize          *int     `json:"short_conv_kernel_size"`
+	NoKDALoRA                    *bool    `json:"no_kda_lora"`
+	KDASafeGate                  *bool    `json:"kda_safe_gate"`
+	KDALowerBound                *float64 `json:"kda_lower_bound"`
+	GatedAttnProjGranularityType string   `json:"gated_attention_proj_granularity_type"`
+	NumSharedExperts             *int     `json:"num_shared_experts"`
 }
 
 // rawRopeCfg is a single rope_scaling / rope_parameters object.

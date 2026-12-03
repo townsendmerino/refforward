@@ -195,6 +195,8 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 			return "backbone.", "backbone.embeddings.weight", "backbone.norm_f.weight", "lm_head.weight"
 		}
 		return "model.", "model.embeddings.weight", "model.norm_f.weight", "lm_head.weight"
+	case "bailing_hybrid":
+		return "model.", "model.word_embeddings.weight", "model.norm.weight", "lm_head.weight"
 	case "gpt2":
 		if store.Has("transformer.wte.weight") {
 			return "transformer.", "transformer.wte.weight", "transformer.ln_f.weight", "lm_head.weight"
@@ -304,9 +306,21 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 		if l.deltaNet, err = loadDeltaNetLayer(cfg, store, pfx); err != nil {
 			return err
 		}
+	} else if lc.IsKDA {
+		if l.kda, err = loadKDAAttention(cfg, store, pfx+"attention."); err != nil {
+			return err
+		}
 	} else if cfg.MLA.Enabled() {
 		if l.mla, err = loadMLAAttention(cfg, store, pfx); err != nil {
 			return err
+		}
+		if cfg.AttnOutputGate && cfg.ModelType == "bailing_hybrid" {
+			gv, err := viewTensor(store, pfx+"attention.g_proj.weight", nHeads, cfg.HiddenSize)
+			if err != nil {
+				return err
+			}
+			l.attnGateWeight = contigMatrix(gv)
+			l.attnGateAct = cfg.AttnGateAct
 		}
 	} else {
 		if err = loadStandardAttention(cfg, store, pfx, l); err != nil {

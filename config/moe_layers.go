@@ -165,6 +165,20 @@ func resolveMoELayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) (layerT
 			layerTypes[i] = "full_attention"
 		}
 
+	case "bailing_hybrid":
+		if raw.SlidingWindow != nil && *raw.SlidingWindow > 0 {
+			return nil, nil, nil, fmt.Errorf("sliding_window=%d is not implemented for bailing_hybrid", *raw.SlidingWindow)
+		}
+		group := optInt(raw.LayerGroupSize, 4)
+		tailStart := (n / group) * group
+		for i := range n {
+			if (i+1)%group == 0 || i >= tailStart {
+				layerTypes[i] = "full_attention"
+			} else {
+				layerTypes[i] = "kda"
+			}
+		}
+
 	case "flint":
 		if len(raw.LayerTypes) > 0 {
 			copy(layerTypes, raw.LayerTypes)
