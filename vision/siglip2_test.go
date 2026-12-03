@@ -52,9 +52,9 @@ func TestAnchorSiglip2NaFlexTiny(t *testing.T) {
 		t.Fatalf("parse siglip2_naflex_golden.json: %v", err)
 	}
 
-	// Verify resizeBilinearAA directly against PyTorch F.interpolate(bilinear, align_corners=False, antialias=True).
+	// Verify ResizeBilinearAA directly against PyTorch F.interpolate(bilinear, align_corners=False, antialias=True).
 	for _, fr := range g.Floats {
-		got := resizeBilinearAA(g.FloatSrc, g.FloatSrcSize[0], g.FloatSrcSize[1], g.FloatSrcSize[2], fr.Size[0], fr.Size[1])
+		got := ResizeBilinearAA(g.FloatSrc, g.FloatSrcSize[0], g.FloatSrcSize[1], g.FloatSrcSize[2], fr.Size[0], fr.Size[1])
 		label := fmt.Sprintf("siglip2-naflex resizeBilinearAA %dx%d->%dx%d", g.FloatSrcSize[0], g.FloatSrcSize[1], fr.Size[0], fr.Size[1])
 		checkAnchorBar(t, label, got, fr.Out)
 	}

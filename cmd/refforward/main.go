@@ -28,6 +28,21 @@
 // `splade_terms`, `splade_weights`; default `L=len,hidden=hidden,embedding=pooled`).
 // Legacy inputs files without `meta` (`EncodeInputs`) keep v0.4.0's `EncodeGolden`
 // format byte-identically.
+//
+// `refforward vision` runs a vision tower or multimodal projector checkpoint
+// (`siglip`, `siglip2`, `pixtral`, `pixtral_projector`, `lfm2vl_projector`,
+// `qwen2_5_vl`, `qwen3_vl`, `glm_ocr`, `gemma4`; auto-detected from
+// `-ckpt/config.json` or selected with `-kind`) on an inputs JSON file
+// (`{"meta": {...}, "tiles"?: ..., "floats"?: ..., "grid_field"?: "grid_thw",
+// "key_order"?: [...]}`), copying `meta` keys verbatim in order (validating
+// known checkpoint-shape fields against config.json), computing the fields
+// selected by `-emit` (`name=quantity` pairs: `embeddings`, `post_layernorm`,
+// `last_hidden_state`, `last_hidden_state_shape`, `pooler_output`,
+// `pooler_output_shape`, `projected`, `projected_shape`, `deepstack`,
+// `interp_indices`, `interp_weights`, `pos_ids`, `grids`, `stages`, `alone`,
+// `output`, `tiles`, `batched_max_abs_diff`, `floats`; defaults per kind), and
+// preserving exact top-level and nested key order. Projector goldens without
+// safetensors may supply their weights via `meta.weights`.
 package main
 
 import (
@@ -62,6 +77,8 @@ func main() {
 			args, run = args[1:], runDecode
 		case "encode":
 			args, run = args[1:], runEncode
+		case "vision":
+			args, run = args[1:], runVision
 		}
 	}
 	if err := run(args, os.Stderr); err != nil {

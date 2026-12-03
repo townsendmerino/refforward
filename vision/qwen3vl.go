@@ -183,6 +183,12 @@ type Qwen3VLOutput struct {
 	// DeepstackFeatures holds one [totalMerged][outHiddenSize] feature set per
 	// layer index in DeepstackVisualIndexes (empty for Qwen3.5).
 	DeepstackFeatures [][][]float64
+	// InterpIndices and InterpWeights hold the 4-tap bilinear position-embedding
+	// gather indices and weights for every patch in spatial-merge-block order.
+	InterpIndices [][4]int
+	InterpWeights [][4]float64
+	// PosIDs holds the block-major (row, col) patch coordinates used for 2D RoPE.
+	PosIDs [][2]int
 }
 
 type qwen3VLBlock struct {
@@ -478,6 +484,9 @@ func (m *Qwen3VLModel) Forward(pixelValues [][]float64, gridTHW [][3]int) (*Qwen
 		LastHiddenState:   hidden,
 		PoolerOutput:      pooler,
 		DeepstackFeatures: deepstack,
+		InterpIndices:     interpIdx,
+		InterpWeights:     interpWts,
+		PosIDs:            posIDs,
 	}, nil
 }
 
