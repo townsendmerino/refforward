@@ -188,7 +188,7 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 			return "transformer.", "transformer.wte.weight", "transformer.ln_f.weight", "lm_head.weight"
 		}
 		return "", "wte.weight", "ln_f.weight", "lm_head.weight"
-	case "glm_ocr", "qwen2_5_vl", "qwen3_vl":
+	case "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_5", "qwen3_5_moe":
 		if store.Has("model.language_model.embed_tokens.weight") {
 			return "model.language_model.", "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight"
 		}
@@ -227,7 +227,7 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 	var v safetensors.View
 	var err error
 
-	switch cfg.NormPlacement {
+	switch lc.NormPlacement {
 	case config.NormPre:
 		if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
 			return err
@@ -288,15 +288,29 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 		}
 	}
 
-	if cfg.MLA.Enabled() {
+	if lc.IsDeltaNet {
+		if l.deltaNet, err = loadDeltaNetLayer(cfg, store, pfx); err != nil {
+			return err
+		}
+	} else if cfg.MLA.Enabled() {
 		if l.mla, err = loadMLAAttention(cfg, store, pfx); err != nil {
 			return err
 		}
 	} else {
-		if v, err = viewTensor(store, pfx+"self_attn.q_proj.weight", qDim, cfg.HiddenSize); err != nil {
-			return err
+		if cfg.AttnGateFusedInQ {
+			if v, err = viewTensor(store, pfx+"self_attn.q_proj.weight", 2*qDim, cfg.HiddenSize); err != nil {
+				return err
+			}
+			l.qWeight = groupedMatrix(v, headDim, 2*headDim, 0)
+			l.attnGateWeight = groupedMatrix(v, headDim, 2*headDim, headDim)
+			l.attnGateAct = cfg.AttnGateAct
+			l.attnGatePerElement = true
+		} else {
+			if v, err = viewTensor(store, pfx+"self_attn.q_proj.weight", qDim, cfg.HiddenSize); err != nil {
+				return err
+			}
+			l.qWeight = contigMatrix(v)
 		}
-		l.qWeight = contigMatrix(v)
 		if !l.isKVShared {
 			if v, err = viewTensor(store, pfx+"self_attn.k_proj.weight", kvDim, cfg.HiddenSize); err != nil {
 				return err
@@ -315,8 +329,21 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 		l.oWeight = contigMatrix(v)
 
 		if cfg.AttentionBias {
-			if l.qBias, err = readTensor(store, pfx+"self_attn.q_proj.bias", qDim); err != nil {
-				return err
+			if cfg.AttnGateFusedInQ {
+				rawQB, err := readTensor(store, pfx+"self_attn.q_proj.bias", 2*qDim)
+				if err != nil {
+					return err
+				}
+				l.qBias = make([]float64, qDim)
+				l.attnGateBias = make([]float64, qDim)
+				for hd := range nHeads {
+					copy(l.qBias[hd*headDim:(hd+1)*headDim], rawQB[2*hd*headDim:(2*hd+1)*headDim])
+					copy(l.attnGateBias[hd*headDim:(hd+1)*headDim], rawQB[(2*hd+1)*headDim:(2*hd+2)*headDim])
+				}
+			} else {
+				if l.qBias, err = readTensor(store, pfx+"self_attn.q_proj.bias", qDim); err != nil {
+					return err
+				}
 			}
 			if l.kBias, err = readTensor(store, pfx+"self_attn.k_proj.bias", kvDim); err != nil {
 				return err
@@ -334,22 +361,24 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 		}
 	}
 
-	switch cfg.QKNorm {
-	case config.QKNormPerHead:
-		if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", headDim); err != nil {
-			return err
-		}
-		if !l.isKVShared {
-			if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", headDim); err != nil {
+	if !lc.IsDeltaNet {
+		switch cfg.QKNorm {
+		case config.QKNormPerHead:
+			if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", headDim); err != nil {
 				return err
 			}
-		}
-	case config.QKNormWhole:
-		if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", qDim); err != nil {
-			return err
-		}
-		if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", kvDim); err != nil {
-			return err
+			if !l.isKVShared {
+				if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", headDim); err != nil {
+					return err
+				}
+			}
+		case config.QKNormWhole:
+			if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", qDim); err != nil {
+				return err
+			}
+			if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", kvDim); err != nil {
+				return err
+			}
 		}
 	}
 

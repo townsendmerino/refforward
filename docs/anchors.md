@@ -57,6 +57,12 @@ the commit given here: `git show <commit>:<path>`.
 | `kimi_tiny_text_golden.json` (checkpoint gitignored in goinfer `testdata/kimi-tiny/`) | `scripts/pin_kimi_tiny.py` | `c14d53cef` |
 | `lfm2_tiny_text_golden.json` (+ `lfm2-tiny/`) | `scripts/pin_lfm2_tiny.py` | `c14d53cef` |
 | `lfm2_real_golden.json.gz` (LFM2.5-2.6B, opt-in) | `scripts/pin_lfm2_real.py` | `c14d53cef` |
+| `qwen3next_tiny_text_golden.json` (+ `qwen3next-tiny/`) | `scripts/pin_qwen3next_tiny.py` | `c14d53cef` |
+| `qwen35_deltanet_golden.json` (single-layer Gated DeltaNet op) | `scripts/pin_qwen35_deltanet.py` | `c14d53cef` |
+| `qwen35_forward_golden.json` (+ `qwen35-tiny/`) | `scripts/pin_qwen35_forward.py` | `c14d53cef` |
+| `qwen3_5_tiny_text_golden.json` (+ `qwen3_5-tiny/`) | `scripts/pin_qwen3_5_forward.py` | `c14d53cef` |
+| `qwen3_5_moe_tiny_text_golden.json` (+ `qwen3_5_moe-tiny/`) | `scripts/pin_qwen3_5_forward.py` (`--moe`) | `c14d53cef` |
+| `olmo_hybrid_forward_golden.json` (+ `olmo_hybrid-tiny/`; `_full.json` gitignored in goinfer) | `scripts/pin_olmo_hybrid_tiny.py` | `c14d53cef` |
 
 ### EmbeddingGemma 2 bars
 
@@ -102,6 +108,22 @@ of `lfm2_real_golden.json.gz`, HF transformers 5.12.0 with its float32 casts rai
 worst, the same distance as refforward, and agrees with refforward to 2.3e-13. A second float32 run of HF on another
 machine is 3.5e-5 from the golden, so that much is float32 noise in the golden itself. The argmax and all 8 continuation
 ids match.
+
+### Gated DeltaNet options with no committed golden
+
+`qwen3next-tiny`, `qwen35-tiny`, `qwen3_5-tiny`, and `qwen3_5_moe-tiny` cover `qwen3_next`, `qwen3_5`, and `qwen3_5_moe`
+with `linear_conv_kernel_dim=4`, `partial_rotary_factor=0.25`, `attention_bias=false`, and scalar text positions.
+`olmo_hybrid-tiny` covers `olmo_hybrid` with `linear_allow_neg_eigval=true`, `rope_parameters={"rope_theta": null}` (NoPE),
+MHA (`num_attention_heads == num_key_value_heads`), GVA ratio 1, split `q_conv1d`/`k_conv1d`/`v_conv1d`, and `rms_norm_eps=1e-6`.
+Additional options (`attention_bias=true` including fused interleaved `q_proj.bias`, `mlp_only_layers`,
+`decoder_sparse_step > 1`, `norm_topk_prob=false`, `linear_conv_kernel_dim` 1 and 5 including prompts shorter than the
+kernel, unequal `linear_key_head_dim`/`linear_value_head_dim`, GVA ratios 1, 2, and 3, `partial_rotary_factor` 0.5 and 1.0,
+tied embeddings, non-zero add-one norm weights, multimodal wrapper `model.language_model.*` + 3-stream M-RoPE,
+`olmo_hybrid` with `linear_allow_neg_eigval=false`, RoPE enabled, GQA + GVA, combined `conv1d.weight`, explicit
+`layer_types`, and `rms_norm_eps=1e-2` vs hardcoded `o_norm` `1e-5`) have synthetic tests and were compared once, outside
+the test suite, with HF's modelling code run in float64 on random 3–4 layer models: `qwen3_next`, `qwen3_5`, and
+`qwen3_5_moe` (transformers 5.16.1) agree with refforward to 1.4e-16, and `olmo_hybrid` (transformers 5.19.0) agrees with
+refforward to 6.2e-16 on the last-token logits.
 
 ## Encoder goldens (from aikit, in `testdata/aikit/`)
 

@@ -346,18 +346,23 @@ func resolveRotaryDim(modelType, primaryField string, primary, legacy *rawRopeCf
 		}
 	}
 	if !has {
-		if modelType == "glm4_moe" {
+		switch modelType {
+		case "glm4_moe":
 			// Glm4MoeConfig.__post_init__ defaults partial_rotary_factor to 0.5.
 			factor = 0.5
 			has = true
-		} else {
+		case "qwen3_next", "qwen3_5", "qwen3_5_moe":
+			// Qwen3-Next and Qwen3.5 default partial_rotary_factor to 0.25.
+			factor = 0.25
+			has = true
+		default:
 			return headDim, nil
 		}
 	}
 	if factor == 1.0 {
 		return headDim, nil
 	}
-	if modelType != "spark2_5" && modelType != "glm_ocr" && modelType != "glm4_moe" && modelType != "laguna" {
+	if modelType != "spark2_5" && modelType != "glm_ocr" && modelType != "glm4_moe" && modelType != "laguna" && modelType != "qwen3_next" && modelType != "qwen3_5" && modelType != "qwen3_5_moe" {
 		return 0, fmt.Errorf("partial_rotary_factor=%g is not implemented for %q", factor, modelType)
 	}
 	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 || factor > 1.0 {

@@ -164,14 +164,15 @@ func softplus(x float64) float64 {
 // applyAttnOutputGate multiplies attention outputs (after softmax(Q·K^T)*V and
 // before o_proj) by a gate projected from the post-input_layernorm input h:
 //   - AttnGateSigmoid, per-head (Spark 2.5): sigmoid(g_proj(h))[hd] broadcast over headDim
+//   - AttnGateSigmoid, per-element (Qwen3-Next): sigmoid(q_gate(h))[hd*headDim + d]
 //   - AttnGateSoftplus, per-head (Laguna XS.2/XS-2.1): softplus(g_proj(h))[hd] broadcast over headDim
 //   - AttnGateSoftplus, per-element (Laguna M.1): softplus(g_proj(h))[hd*headDim + d]
-func applyAttnOutputGate(attnOuts, h [][]float64, gateWeight weightMatrix, act config.AttnGateAct, perElement bool, nHeads, headDim, hiddenSize int) {
+func applyAttnOutputGate(attnOuts, h [][]float64, gateWeight weightMatrix, gateBias []float64, act config.AttnGateAct, perElement bool, nHeads, headDim, hiddenSize int) {
 	outDim := nHeads
 	if perElement {
 		outDim = nHeads * headDim
 	}
-	gateScores := linearBatch(h, gateWeight, nil, outDim, hiddenSize)
+	gateScores := linearBatch(h, gateWeight, gateBias, outDim, hiddenSize)
 	evalGate := sigmoid
 	if act == config.AttnGateSoftplus {
 		evalGate = softplus
