@@ -94,7 +94,7 @@ func TestAnchorJEVTinyWithHiddenOptIn(t *testing.T) {
 	t.Parallel()
 	hiddenPath := os.Getenv("REFFORWARD_JEV_TINY_HIDDEN")
 	if hiddenPath == "" {
-		t.Skip("REFFORWARD_JEV_TINY_HIDDEN not set (qwen3_5 backbone not in this branch)")
+		t.Skip("REFFORWARD_JEV_TINY_HIDDEN not set (set to isolate JEVHead from precomputed hidden states)")
 	}
 
 	head, err := LoadJEVHead(filepath.Join("..", "testdata", "jev-tiny"))
@@ -282,4 +282,55 @@ func TestSyntheticJEVHeadAndLoRA(t *testing.T) {
 	if _, err := LoadJEVHead(badDir); err == nil {
 		t.Error("LoadJEVHead with softcap!=null: expected error, got nil")
 	}
+}
+
+// TestLoRAAdapterPatternOrderAndRegex verifies that rank_pattern and
+// alpha_pattern follow PEFT's file-order regex matching rather than Go map
+// iteration order.
+func TestLoRAAdapterPatternOrderAndRegex(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(1501, 1502))
+
+	// First pattern matches via regex ("layers\\.[01]\\.q_proj"), second is a
+	// broader suffix ("q_proj"). In file order, the first match must win
+	// deterministically (rank 2, alpha 10 -> scale 5.0), and reversing the two
+	// entries must pick rank 4, alpha 12 -> scale 3.0.
+	runCase := func(t *testing.T, rankPat, alphaPat string, wantRank int, wantScale float64) {
+		t.Helper()
+		dir := t.TempDir()
+		cfg := fmt.Sprintf(`{
+			"peft_type":"LORA","r":8,"lora_alpha":16,"bias":"none",
+			"rank_pattern":%s,
+			"alpha_pattern":%s
+		}`, rankPat, alphaPat)
+		if err := os.WriteFile(filepath.Join(dir, "adapter_config.json"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeSafetensorsFile(t, filepath.Join(dir, "adapter_model.safetensors"), []synthTensor{
+			{"base_model.model.layers.0.q_proj.lora_A.weight", []int{wantRank, 6}, randF32(rng, wantRank*6, 0, 0.2)},
+			{"base_model.model.layers.0.q_proj.lora_B.weight", []int{6, wantRank}, randF32(rng, 6*wantRank, 0, 0.2)},
+		})
+		ad, err := LoadLoRAAdapter(dir)
+		if err != nil {
+			t.Fatalf("LoadLoRAAdapter: %v", err)
+		}
+		defer ad.Close()
+		mods := ad.Modules()
+		if len(mods) != 1 || mods[0].Rank != wantRank || math.Abs(mods[0].Scale-wantScale) > 1e-12 {
+			t.Fatalf("got rank=%d scale=%g, want rank=%d scale=%g", mods[0].Rank, mods[0].Scale, wantRank, wantScale)
+		}
+	}
+
+	t.Run("regex_first_wins", func(t *testing.T) {
+		runCase(t,
+			`{"layers\\.[01]\\.q_proj": 2, "q_proj": 4}`,
+			`{"layers\\.[01]\\.q_proj": 10, "q_proj": 12}`,
+			2, 5.0)
+	})
+	t.Run("broad_first_wins", func(t *testing.T) {
+		runCase(t,
+			`{"q_proj": 4, "layers\\.0\\.q_proj": 2}`,
+			`{"q_proj": 12, "layers\\.0\\.q_proj": 10}`,
+			4, 3.0)
+	})
 }

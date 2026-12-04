@@ -16,13 +16,14 @@ import (
 // PixtralProjectorConfig holds the resolved hyperparameters of a
 // Mistral3MultiModalProjector.
 type PixtralProjectorConfig struct {
-	VisionHiddenSize int
-	TextHiddenSize   int
-	PatchSize        int
-	SpatialMergeSize int
-	RMSNormEps       float64
-	HiddenAct        Activation
-	Bias             bool
+	VisionHiddenSize   int
+	TextHiddenSize     int
+	PatchSize          int
+	SpatialMergeSize   int
+	VisionFeatureLayer int
+	RMSNormEps         float64
+	HiddenAct          Activation
+	Bias               bool
 }
 
 type rawMistral3ProjectorConfig struct {
@@ -51,15 +52,23 @@ func ParsePixtralProjectorConfig(raw []byte) (PixtralProjectorConfig, error) {
 	if top.ModelType != "" && top.ModelType != "mistral3" {
 		return PixtralProjectorConfig{}, fmt.Errorf("pixtral projector: unsupported model_type %q (want mistral3)", top.ModelType)
 	}
+	featureLayer := -1
 	if len(top.VisionFeatureLayer) > 0 && string(top.VisionFeatureLayer) != "null" {
 		var single int
-		if err := json.Unmarshal(top.VisionFeatureLayer, &single); err != nil {
+		if err := json.Unmarshal(top.VisionFeatureLayer, &single); err == nil {
+			featureLayer = single
+		} else {
 			var list []int
-			if err2 := json.Unmarshal(top.VisionFeatureLayer, &list); err2 == nil && len(list) != 1 {
-				return PixtralProjectorConfig{}, fmt.Errorf("pixtral projector: multi-layer vision_feature_layer %v is not implemented", list)
-			} else if err2 != nil {
+			if err2 := json.Unmarshal(top.VisionFeatureLayer, &list); err2 != nil {
 				return PixtralProjectorConfig{}, fmt.Errorf("pixtral projector: invalid vision_feature_layer %s", string(top.VisionFeatureLayer))
 			}
+			if len(list) != 1 {
+				return PixtralProjectorConfig{}, fmt.Errorf("pixtral projector: multi-layer vision_feature_layer %v is not implemented", list)
+			}
+			featureLayer = list[0]
+		}
+		if featureLayer != -1 {
+			return PixtralProjectorConfig{}, fmt.Errorf("pixtral projector: vision_feature_layer=%d is not implemented (only -1)", featureLayer)
 		}
 	}
 
@@ -97,13 +106,14 @@ func ParsePixtralProjectorConfig(raw []byte) (PixtralProjectorConfig, error) {
 		return PixtralProjectorConfig{}, fmt.Errorf("pixtral projector: rms_norm_eps must be positive finite, got %g", rmsEps)
 	}
 	return PixtralProjectorConfig{
-		VisionHiddenSize: visionHidden,
-		TextHiddenSize:   textHidden,
-		PatchSize:        patchSize,
-		SpatialMergeSize: merge,
-		RMSNormEps:       rmsEps,
-		HiddenAct:        act,
-		Bias:             bias,
+		VisionHiddenSize:   visionHidden,
+		TextHiddenSize:     textHidden,
+		PatchSize:          patchSize,
+		SpatialMergeSize:   merge,
+		VisionFeatureLayer: featureLayer,
+		RMSNormEps:         rmsEps,
+		HiddenAct:          act,
+		Bias:               bias,
 	}, nil
 }
 

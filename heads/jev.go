@@ -4,12 +4,14 @@
 package heads
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -234,16 +236,71 @@ type LoRAAdapter struct {
 }
 
 type rawLoRAConfig struct {
-	PeftType     string             `json:"peft_type"`
-	R            int                `json:"r"`
-	LoRAAlpha    float64            `json:"lora_alpha"`
-	UseRSLoRA    bool               `json:"use_rslora"`
-	UseDoRA      bool               `json:"use_dora"`
-	FanInFanOut  bool               `json:"fan_in_fan_out"`
-	Bias         string             `json:"bias"`
-	LoRABias     bool               `json:"lora_bias"`
-	RankPattern  map[string]int     `json:"rank_pattern"`
-	AlphaPattern map[string]float64 `json:"alpha_pattern"`
+	PeftType     string          `json:"peft_type"`
+	R            int             `json:"r"`
+	LoRAAlpha    float64         `json:"lora_alpha"`
+	UseRSLoRA    bool            `json:"use_rslora"`
+	UseDoRA      bool            `json:"use_dora"`
+	FanInFanOut  bool            `json:"fan_in_fan_out"`
+	Bias         string          `json:"bias"`
+	LoRABias     bool            `json:"lora_bias"`
+	RankPattern  json.RawMessage `json:"rank_pattern"`
+	AlphaPattern json.RawMessage `json:"alpha_pattern"`
+}
+
+type loraPatternEntry[T any] struct {
+	pattern string
+	re      *regexp.Regexp
+	val     T
+}
+
+func parseOrderedPattern[T any](field string, raw json.RawMessage) ([]loraPatternEntry[T], error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", field, err)
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, fmt.Errorf("%s: expected JSON object", field)
+	}
+	var entries []loraPatternEntry[T]
+	for dec.More() {
+		ktok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", field, err)
+		}
+		pat, ok := ktok.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s: expected string key", field)
+		}
+		var val T
+		if err := dec.Decode(&val); err != nil {
+			return nil, fmt.Errorf("%s[%q]: %w", field, pat, err)
+		}
+		re, err := regexp.Compile("^(?:.*\\.)?(?:" + pat + ")$")
+		if err != nil {
+			return nil, fmt.Errorf("%s[%q]: invalid regex: %w", field, pat, err)
+		}
+		entries = append(entries, loraPatternEntry[T]{pattern: pat, re: re, val: val})
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, fmt.Errorf("%s: %w", field, err)
+	}
+	return entries, nil
+}
+
+func lookupOrderedPattern[T any](entries []loraPatternEntry[T], key string) (T, bool) {
+	for _, e := range entries {
+		if e.re.MatchString(key) {
+			return e.val, true
+		}
+	}
+	var zero T
+	return zero, false
 }
 
 // LoadLoRAAdapter loads a PEFT LoRA adapter directory containing
@@ -274,6 +331,14 @@ func LoadLoRAAdapter(dir string) (*LoRAAdapter, error) {
 	}
 	if raw.LoRABias {
 		return nil, fmt.Errorf("lora_bias=true is not implemented")
+	}
+	rankPatterns, err := parseOrderedPattern[int]("rank_pattern", raw.RankPattern)
+	if err != nil {
+		return nil, err
+	}
+	alphaPatterns, err := parseOrderedPattern[float64]("alpha_pattern", raw.AlphaPattern)
+	if err != nil {
+		return nil, err
 	}
 
 	store, err := safetensors.OpenFile(filepath.Join(dir, "adapter_model.safetensors"))
@@ -325,12 +390,15 @@ func LoadLoRAAdapter(dir string) (*LoRAAdapter, error) {
 			return nil, fmt.Errorf("lora module %q: non-2D shapes A=%v B=%v", key, a.Shape, b.Shape)
 		}
 		r := raw.R
-		if pr, ok := lookupPatternInt(raw.RankPattern, key); ok {
+		if pr, ok := lookupOrderedPattern(rankPatterns, key); ok {
 			r = pr
 		}
 		alpha := raw.LoRAAlpha
-		if pa, ok := lookupPatternFloat(raw.AlphaPattern, key); ok {
+		if pa, ok := lookupOrderedPattern(alphaPatterns, key); ok {
 			alpha = pa
+		}
+		if r <= 0 || alpha <= 0 || math.IsNaN(alpha) || math.IsInf(alpha, 0) {
+			return nil, fmt.Errorf("lora module %q: invalid rank=%d alpha=%g", key, r, alpha)
 		}
 		if a.Shape[0] != r || b.Shape[1] != r {
 			return nil, fmt.Errorf("lora module %q: A=%v B=%v incompatible with rank %d", key, a.Shape, b.Shape, r)
@@ -352,30 +420,6 @@ func LoadLoRAAdapter(dir string) (*LoRAAdapter, error) {
 
 	ok = true
 	return &LoRAAdapter{store: store, modules: modules}, nil
-}
-
-func lookupPatternInt(m map[string]int, key string) (int, bool) {
-	if v, ok := m[key]; ok {
-		return v, true
-	}
-	for suffix, v := range m {
-		if strings.HasSuffix(key, "."+suffix) || key == suffix {
-			return v, true
-		}
-	}
-	return 0, false
-}
-
-func lookupPatternFloat(m map[string]float64, key string) (float64, bool) {
-	if v, ok := m[key]; ok {
-		return v, true
-	}
-	for suffix, v := range m {
-		if strings.HasSuffix(key, "."+suffix) || key == suffix {
-			return v, true
-		}
-	}
-	return 0, false
 }
 
 // Close releases the underlying safetensors memory mapping.

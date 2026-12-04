@@ -84,7 +84,7 @@ func resolveHiddenAct(raw *rawLlamaConfig) (Activation, error) {
 // head-wise sigmoid g_proj and Laguna's per-head/per-element softplus g_proj),
 // rejecting gate fields on other families and unsupported gate modes by name.
 func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
-	if raw.ModelType != "qwen3_5" && raw.ModelType != "qwen3_5_moe" && raw.AttnOutputGate != nil {
+	if raw.ModelType != "qwen3_next" && raw.ModelType != "qwen3_5" && raw.ModelType != "qwen3_5_moe" && raw.AttnOutputGate != nil {
 		return false, AttnGateNone, fmt.Errorf("attn_output_gate is not implemented for %q", raw.ModelType)
 	}
 	if raw.ModelType == "laguna" {

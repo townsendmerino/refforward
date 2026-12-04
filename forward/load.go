@@ -123,6 +123,9 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 			case "proportional":
 				layers[i].invFreq = proportionalInvFreq(headDim, lc.RoPE)
 				layers[i].ropeAttnFactor = 1.0
+			case "linear":
+				layers[i].invFreq = linearInvFreq(rotaryDim, lc.RoPE.Theta, lc.RoPE.Factor)
+				layers[i].ropeAttnFactor = 1.0
 			default:
 				layers[i].invFreq = ropeInvFreq(rotaryDim, lc.RoPE.Theta)
 				layers[i].ropeAttnFactor = 1.0
@@ -227,6 +230,14 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 		}
 		if store.Has("model.language_model.embed_tokens.weight") {
 			return "model.language_model.", "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight"
+		}
+		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
+	case "mistral", "ministral3":
+		if store.Has("model.language_model.embed_tokens.weight") {
+			return "model.language_model.", "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight"
+		}
+		if store.Has("language_model.model.embed_tokens.weight") {
+			return "language_model.model.", "language_model.model.embed_tokens.weight", "language_model.model.norm.weight", "language_model.lm_head.weight"
 		}
 		return "model.", "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"
 	case "voxtral":

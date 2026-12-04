@@ -250,7 +250,8 @@ func openSharded(dir, indexPath string) (*Store, error) {
 		}
 	}()
 
-	shardEntries := make(map[string]map[string]tensorEntry, len(shardNames))
+	allEntries := make(map[string]tensorEntry, len(idx.WeightMap))
+	owners := make(map[string][]string, len(idx.WeightMap))
 	for _, shard := range slices.Sorted(maps.Keys(shardNames)) {
 		shardPath, err := safeShardPath(absDir, shard)
 		if err != nil {
@@ -265,17 +266,23 @@ func openSharded(dir, indexPath string) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		shardEntries[shard] = entries
+		for name, entry := range entries {
+			owners[name] = append(owners[name], shard)
+			allEntries[name] = entry
+		}
 	}
 
 	combined := make(map[string]tensorEntry, len(idx.WeightMap))
 	for _, name := range slices.Sorted(maps.Keys(idx.WeightMap)) {
-		shard := idx.WeightMap[name]
-		entry, ok := shardEntries[shard][name]
-		if !ok {
-			return nil, fmt.Errorf("%s: tensor %q listed in shard %q not found in header", indexPath, name, shard)
+		shards := owners[name]
+		switch len(shards) {
+		case 0:
+			return nil, fmt.Errorf("%s: tensor %q listed in shard %q not found in any indexed shard", indexPath, name, idx.WeightMap[name])
+		case 1:
+			combined[name] = allEntries[name]
+		default:
+			return nil, fmt.Errorf("%s: tensor %q duplicated across indexed shards %v", indexPath, name, shards)
 		}
-		combined[name] = entry
 	}
 	store.tensors = combined
 	ok = true

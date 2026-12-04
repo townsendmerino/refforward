@@ -63,8 +63,8 @@ func resolveMamba2Config(raw *rawLlamaConfig, rmsEps float64) (Mamba2Config, err
 	}
 
 	if raw.PositionEmbeddingType != nil {
-		if *raw.PositionEmbeddingType != "" && *raw.PositionEmbeddingType != "rope" {
-			return Mamba2Config{}, fmt.Errorf("position_embedding_type=%q is not implemented for %s (only null or rope)", *raw.PositionEmbeddingType, raw.ModelType)
+		if *raw.PositionEmbeddingType != "" && *raw.PositionEmbeddingType != "rope" && *raw.PositionEmbeddingType != "nope" {
+			return Mamba2Config{}, fmt.Errorf("position_embedding_type=%q is not implemented for %s (only null, nope, or rope)", *raw.PositionEmbeddingType, raw.ModelType)
 		}
 	}
 
@@ -332,8 +332,8 @@ func resolveGraniteMoeHybridMoE(raw *rawLlamaConfig, isMoE []bool) (MoEConfig, [
 
 func rejectGraniteMoeHybridOnlyFields(raw *rawLlamaConfig) error {
 	switch {
-	case raw.PositionEmbeddingType != nil:
-		return fmt.Errorf("position_embedding_type is only implemented for granitemoehybrid, not %q", raw.ModelType)
+	case raw.PositionEmbeddingType != nil && raw.ModelType != "cohere2":
+		return fmt.Errorf("position_embedding_type is only implemented for granitemoehybrid and cohere2, not %q", raw.ModelType)
 	case raw.SharedIntermediateSize != nil:
 		return fmt.Errorf("shared_intermediate_size is only implemented for granitemoehybrid, not %q", raw.ModelType)
 	case raw.MambaNHeads != nil:

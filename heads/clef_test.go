@@ -83,7 +83,7 @@ func TestAnchorClefTinyWithHiddenOptIn(t *testing.T) {
 	t.Parallel()
 	hiddenPath := os.Getenv("REFFORWARD_CLEF_TINY_HIDDEN")
 	if hiddenPath == "" {
-		t.Skip("REFFORWARD_CLEF_TINY_HIDDEN not set (qwen3_5 backbone not in this branch)")
+		t.Skip("REFFORWARD_CLEF_TINY_HIDDEN not set (set to isolate ClefHead from precomputed hidden states)")
 	}
 	goinferRoot := os.Getenv("REFFORWARD_GOINFER_DIR")
 	if goinferRoot == "" {

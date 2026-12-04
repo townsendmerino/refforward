@@ -18,10 +18,28 @@ type rawWrapperConfig struct {
 	ThinkerConfig     json.RawMessage `json:"thinker_config"`
 }
 
+// gemma3TextDefaults returns the HF Gemma3TextConfig dimension defaults so
+// VL checkpoints whose text_config omits default-valued fields (e.g.
+// vocab_size, head counts, head_dim) match HF's Gemma3TextConfig(**text_config).
+func gemma3TextDefaults() rawLlamaConfig {
+	kvHeads := 4
+	return rawLlamaConfig{
+		VocabSize:             262208,
+		HiddenSize:            2304,
+		IntermediateSize:      9216,
+		NumHiddenLayers:       26,
+		NumAttentionHeads:     8,
+		NumKeyValueHeads:      optNullableInt{Set: true, Val: &kvHeads},
+		HeadDim:               256,
+		MaxPositionEmbeddings: 131072,
+	}
+}
+
 // parseRawConfig decodes data into a rawLlamaConfig. For multimodal wrapper
-// configs (glm_ocr, qwen2_5_vl, qwen3_vl), it unwraps text_config and ignores
-// vision_config so the text decoder can be loaded directly; standalone *_text
-// configs are normalized to their parent family name.
+// configs (glm_ocr, qwen2_5_vl, qwen3_vl, mistral3, gemma3, gemma4, ...), it
+// unwraps text_config and ignores vision_config so the text decoder can be
+// loaded directly; standalone *_text configs are normalized to their parent
+// family name.
 func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 	var wrap rawWrapperConfig
 	if err := json.Unmarshal(data, &wrap); err != nil {
@@ -44,6 +62,9 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 		}
 
 		var raw rawLlamaConfig
+		if wrap.ModelType == "gemma3" {
+			raw = gemma3TextDefaults()
+		}
 		if err := json.Unmarshal(trimmed, &raw); err != nil {
 			return rawLlamaConfig{}, fmt.Errorf("parse %s text_config: %w", wrap.ModelType, err)
 		}
@@ -106,6 +127,9 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 			return rawLlamaConfig{}, fmt.Errorf("voxtral config requires text_config")
 		}
 		var raw rawLlamaConfig
+		if wrap.ModelType == "gemma3" {
+			raw = gemma3TextDefaults()
+		}
 		if err := json.Unmarshal(trimmed, &raw); err != nil {
 			return rawLlamaConfig{}, fmt.Errorf("parse voxtral text_config: %w", err)
 		}
@@ -118,8 +142,31 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 		}
 		return raw, nil
 
+	case "mistral3":
+		trimmed := bytes.TrimSpace(wrap.TextConfig)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return rawLlamaConfig{}, fmt.Errorf("mistral3 config requires text_config")
+		}
+		var raw rawLlamaConfig
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return rawLlamaConfig{}, fmt.Errorf("parse mistral3 text_config: %w", err)
+		}
+		if raw.ModelType == "" {
+			raw.ModelType = "mistral"
+		}
+		if raw.ModelType != "ministral3" && raw.ModelType != "mistral" {
+			return rawLlamaConfig{}, fmt.Errorf("mistral3 text_config.model_type = %q, want \"ministral3\" or \"mistral\"", raw.ModelType)
+		}
+		if wrap.TieWordEmbeddings != nil {
+			raw.TieWordEmbeddings = wrap.TieWordEmbeddings
+		}
+		return raw, nil
+
 	case "glm_ocr_text", "qwen2_5_vl_text", "qwen3_vl_text", "qwen3_5_text", "qwen3_5_moe_text", "llama4_text", "gemma3_text", "gemma4_text":
 		var raw rawLlamaConfig
+		if wrap.ModelType == "gemma3_text" {
+			raw = gemma3TextDefaults()
+		}
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return rawLlamaConfig{}, fmt.Errorf("parse config JSON: %w", err)
 		}

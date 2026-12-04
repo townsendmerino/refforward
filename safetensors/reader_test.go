@@ -205,6 +205,94 @@ func TestOpenDirSharded(t *testing.T) {
 	}
 }
 
+func TestOpenDirShardedMismatchedIndex(t *testing.T) {
+	t.Parallel()
+
+	t.Run("swapped_shards_accepted", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeTestSafetensors(t, filepath.Join(dir, "model-00001-of-00002.safetensors"), []testTensorSpec{
+			{name: "b", dtype: "F32", shape: []int{2}, raw: f32Bytes(3.0, -4.0)},
+		})
+		writeTestSafetensors(t, filepath.Join(dir, "model-00002-of-00002.safetensors"), []testTensorSpec{
+			{name: "a", dtype: "F32", shape: []int{2}, raw: f32Bytes(1.0, 2.0)},
+		})
+		idx := map[string]any{
+			"weight_map": map[string]string{
+				"a": "model-00001-of-00002.safetensors",
+				"b": "model-00002-of-00002.safetensors",
+			},
+		}
+		idxBytes, _ := json.Marshal(idx)
+		if err := os.WriteFile(filepath.Join(dir, indexFileName), idxBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		st, err := OpenDir(dir)
+		if err != nil {
+			t.Fatalf("OpenDir(swapped): %v", err)
+		}
+		defer st.Close()
+		ta, err := st.Read("a")
+		if err != nil || !slices.Equal(ta.Data, []float64{1.0, 2.0}) {
+			t.Fatalf("Read(a) = %v, err=%v", ta.Data, err)
+		}
+		tb, err := st.Read("b")
+		if err != nil || !slices.Equal(tb.Data, []float64{3.0, -4.0}) {
+			t.Fatalf("Read(b) = %v, err=%v", tb.Data, err)
+		}
+	})
+
+	t.Run("missing_tensor_rejected", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeTestSafetensors(t, filepath.Join(dir, "model-00001-of-00002.safetensors"), []testTensorSpec{
+			{name: "a", dtype: "F32", shape: []int{1}, raw: f32Bytes(1.0)},
+		})
+		writeTestSafetensors(t, filepath.Join(dir, "model-00002-of-00002.safetensors"), []testTensorSpec{
+			{name: "other", dtype: "F32", shape: []int{1}, raw: f32Bytes(2.0)},
+		})
+		idx := map[string]any{
+			"weight_map": map[string]string{
+				"a": "model-00001-of-00002.safetensors",
+				"b": "model-00002-of-00002.safetensors",
+			},
+		}
+		idxBytes, _ := json.Marshal(idx)
+		if err := os.WriteFile(filepath.Join(dir, indexFileName), idxBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenDir(dir); err == nil {
+			t.Fatal("OpenDir with missing tensor succeeded, want error")
+		}
+	})
+
+	t.Run("duplicate_tensor_rejected", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeTestSafetensors(t, filepath.Join(dir, "model-00001-of-00002.safetensors"), []testTensorSpec{
+			{name: "a", dtype: "F32", shape: []int{1}, raw: f32Bytes(1.0)},
+		})
+		writeTestSafetensors(t, filepath.Join(dir, "model-00002-of-00002.safetensors"), []testTensorSpec{
+			{name: "a", dtype: "F32", shape: []int{1}, raw: f32Bytes(2.0)},
+			{name: "b", dtype: "F32", shape: []int{1}, raw: f32Bytes(3.0)},
+		})
+		idx := map[string]any{
+			"weight_map": map[string]string{
+				"a": "model-00001-of-00002.safetensors",
+				"b": "model-00002-of-00002.safetensors",
+			},
+		}
+		idxBytes, _ := json.Marshal(idx)
+		if err := os.WriteFile(filepath.Join(dir, indexFileName), idxBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenDir(dir); err == nil {
+			t.Fatal("OpenDir with duplicated tensor across shards succeeded, want error")
+		}
+	})
+}
+
 func TestMalformedHeadersReturnErrors(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -153,8 +153,8 @@ func TestParseRejectsUnsupported(t *testing.T) {
 			wantSub: "sliding_window",
 		},
 		{
-			name:    "phi3_sliding_window",
-			json:    `{"model_type":"phi3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"sliding_window":2047}`,
+			name:    "phi3_nonpositive_sliding_window",
+			json:    `{"model_type":"phi3","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"sliding_window":0}`,
 			wantSub: "sliding_window",
 		},
 		{
@@ -203,9 +203,14 @@ func TestParseRejectsUnsupported(t *testing.T) {
 			wantSub: "llama3",
 		},
 		{
-			name:    "rope_scaling_legacy_type_linear",
-			json:    `{"model_type":"llama","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"rope_scaling":{"type":"linear","factor":4.0}}`,
-			wantSub: "linear",
+			name:    "rope_scaling_legacy_type_longrope",
+			json:    `{"model_type":"llama","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"rope_scaling":{"type":"longrope","factor":4.0}}`,
+			wantSub: "longrope",
+		},
+		{
+			name:    "rope_scaling_linear_missing_factor",
+			json:    `{"model_type":"llama","vocab_size":10,"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"rope_scaling":{"rope_type":"linear"}}`,
+			wantSub: "factor",
 		},
 		{
 			name:    "yarn_missing_orig_max_pos",

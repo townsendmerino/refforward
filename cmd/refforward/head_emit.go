@@ -67,6 +67,52 @@ var allowedHeadQuantities = map[headKind]map[headQuantity]bool{
 	},
 }
 
+// reservedHeadComputedKeys lists item/case/trace keys that represent computed
+// head outputs for each kind. Keeping them in the inputs file as passthrough
+// fields is rejected even when a narrower -emit omits them, so stale golden
+// values can never be silently echoed into a regenerated golden.
+var reservedHeadComputedKeys = map[headKind]map[string]bool{
+	hkindClef: {
+		"logits":   true,
+		"probs":    true,
+		"n_tokens": true,
+	},
+	hkindJEV: {
+		"logits":      true,
+		"T":           true,
+		"temperature": true,
+		"p":           true,
+		"probs":       true,
+	},
+	hkindDFlash: {
+		"tensors":                   true,
+		"drafted_ids":               true,
+		"draft_logits_topk":         true,
+		"draft_logits_pos0_first64": true,
+	},
+	hkindDSpark: {
+		"tensors":                  true,
+		"drafted_ids":              true,
+		"confidence_logits":        true,
+		"markov_topk":              true,
+		"base_logits_pos0_first64": true,
+	},
+}
+
+func rejectStaleComputedItemFields(pass orderedObject, kind headKind, allowLogitsInput bool) error {
+	reserved := reservedHeadComputedKeys[kind]
+	for _, f := range pass {
+		if !reserved[f.Key] {
+			continue
+		}
+		if allowLogitsInput && f.Key == "logits" {
+			continue
+		}
+		return fmt.Errorf("passthrough field %q is a computed %s output; strip it from inputs (and include it in -emit if desired)", f.Key, kind)
+	}
+	return nil
+}
+
 func defaultHeadEmit(kind headKind) string {
 	switch kind {
 	case hkindClef:

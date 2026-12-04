@@ -194,16 +194,20 @@ func validateBlockDraftTraceMeta(trace orderedObject, cfg heads.BlockDraftConfig
 }
 
 // checkDraftedTokenGuard refuses to pass through a non-empty drafted_text
-// string unless expect_drafted_ids is provided and matches the computed
-// drafted_ids.
+// string unless drafted_ids was computed and matches expect_drafted_ids.
 func checkDraftedTokenGuard(trace orderedObject, hasExpect bool, expect []int, hasComputed bool, got []int) error {
 	if raw, ok := trace.get("drafted_text"); ok {
 		var txt string
 		if err := json.Unmarshal(raw, &txt); err != nil {
 			return fmt.Errorf("trace.drafted_text: expected string: %w", err)
 		}
-		if txt != "" && hasComputed && !hasExpect {
-			return fmt.Errorf("trace.drafted_text is %q, but trace omits expect_drafted_ids", txt)
+		if txt != "" {
+			if !hasComputed {
+				return fmt.Errorf("trace.drafted_text is %q, but drafted_ids was not computed", txt)
+			}
+			if !hasExpect {
+				return fmt.Errorf("trace.drafted_text is %q, but trace omits expect_drafted_ids", txt)
+			}
 		}
 		if hasExpect {
 			if !hasComputed {

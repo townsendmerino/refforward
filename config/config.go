@@ -326,11 +326,26 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, fmt.Errorf("intermediate_size must be positive, got %d", raw.IntermediateSize)
 	}
 
-	kvHeads := raw.NumKeyValueHeads
-	if kvHeads == 0 {
+	var kvHeads int
+	switch {
+	case raw.NumKeyValueHeads.Val != nil:
+		kvHeads = *raw.NumKeyValueHeads.Val
+	case raw.NumKeyValueHeads.Set:
+		// Explicit JSON null falls back to num_attention_heads (matching HF).
 		kvHeads = raw.NumAttentionHeads
+	default:
+		switch raw.ModelType {
+		case "qwen3_next", "qwen3_5_moe":
+			kvHeads = 2
+		case "qwen3_5":
+			kvHeads = 4
+		case "nemotron_h":
+			kvHeads = 8
+		default:
+			kvHeads = raw.NumAttentionHeads
+		}
 	}
-	if kvHeads < 0 || raw.NumAttentionHeads%kvHeads != 0 {
+	if kvHeads <= 0 || raw.NumAttentionHeads%kvHeads != 0 {
 		return Llama{}, fmt.Errorf("num_attention_heads (%d) must be a positive multiple of num_key_value_heads (%d)", raw.NumAttentionHeads, kvHeads)
 	}
 	layerHeads, err := resolveLayerHeads(&raw, kvHeads)
@@ -344,10 +359,15 @@ func Parse(data []byte) (Llama, error) {
 		// and decouple query/key/value widths from hidden_size / num_attention_heads.
 		headDim = mlaCfg.QKRopeHeadDim
 	} else if headDim == 0 {
-		if raw.HiddenSize%raw.NumAttentionHeads != 0 {
-			return Llama{}, fmt.Errorf("hidden_size (%d) not divisible by num_attention_heads (%d) and head_dim omitted", raw.HiddenSize, raw.NumAttentionHeads)
+		switch raw.ModelType {
+		case "qwen3_next", "qwen3_5", "qwen3_5_moe":
+			headDim = 256
+		default:
+			if raw.HiddenSize%raw.NumAttentionHeads != 0 {
+				return Llama{}, fmt.Errorf("hidden_size (%d) not divisible by num_attention_heads (%d) and head_dim omitted", raw.HiddenSize, raw.NumAttentionHeads)
+			}
+			headDim = raw.HiddenSize / raw.NumAttentionHeads
 		}
-		headDim = raw.HiddenSize / raw.NumAttentionHeads
 	}
 	if headDim <= 0 || (raw.ModelType != "gpt2" && headDim%2 != 0) {
 		return Llama{}, fmt.Errorf("head_dim must be a positive even integer, got %d", headDim)

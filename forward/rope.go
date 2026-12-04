@@ -23,6 +23,17 @@ func ropeInvFreq(rotaryDim int, theta float64) []float64 {
 	return inv
 }
 
+// linearInvFreq returns linearly scaled RoPE inverse frequencies
+// (_compute_linear_scaling_rope_parameters in HF modeling_rope_utils.py):
+// default inverse frequencies divided by factor.
+func linearInvFreq(rotaryDim int, theta, factor float64) []float64 {
+	inv := ropeInvFreq(rotaryDim, theta)
+	for i := range inv {
+		inv[i] /= factor
+	}
+	return inv
+}
+
 // proportionalInvFreq returns Gemma 4's proportional partial RoPE inverse
 // frequencies (_compute_proportional_rope_parameters in HF modeling_rope_utils.py).
 // Unlike standard partial RoPE, the exponent denominator is the full headDim,

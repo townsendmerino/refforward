@@ -131,47 +131,47 @@ func TestParseC8NemotronHOptionsAndRejections(t *testing.T) {
 		},
 		{
 			name:    "unknown_mamba_hidden_act",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"mamba_hidden_act":"gelu"}`,
+			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"mamba_hidden_act":"gelu"}`,
 			wantSub: "mamba_hidden_act",
 		},
 		{
 			name:    "attention_bias_rejected",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"attention_bias":true}`,
+			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"attention_bias":true}`,
 			wantSub: "attention_bias",
 		},
 		{
 			name:    "rope_theta_rejected",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"rope_theta":10000}`,
+			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"rope_theta":10000}`,
 			wantSub: "rope_theta",
 		},
 		{
 			name:    "sliding_window_rejected",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"sliding_window":16}`,
+			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"sliding_window":16}`,
 			wantSub: "sliding_window",
 		},
 		{
 			name:    "mamba_proj_bias_without_use_bias",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"mamba_proj_bias":true}`,
+			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"mamba_proj_bias":true}`,
 			wantSub: "mamba_proj_bias",
 		},
 		{
 			name:    "n_groups_not_dividing_mamba_num_heads",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"mamba_num_heads":8,"n_groups":3}`,
+			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"mamba_num_heads":8,"n_groups":3}`,
 			wantSub: "n_groups",
 		},
 		{
 			name:    "conflicting_num_hidden_layers_and_pattern",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_hidden_layers":5,"hybrid_override_pattern":"M*"}`,
+			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"num_hidden_layers":5,"hybrid_override_pattern":"M*"}`,
 			wantSub: "num_hidden_layers",
 		},
 		{
 			name:    "n_shared_experts_not_one_on_moe",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"hybrid_override_pattern":"ME","n_shared_experts":2}`,
+			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"hybrid_override_pattern":"ME","n_shared_experts":2}`,
 			wantSub: "n_shared_experts",
 		},
 		{
 			name:    "conflicting_layer_norm_epsilon_and_rms_norm_eps",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"layer_norm_epsilon":1e-5,"rms_norm_eps":1e-6}`,
+			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"layer_norm_epsilon":1e-5,"rms_norm_eps":1e-6}`,
 			wantSub: "conflicting layer_norm_epsilon",
 		},
 		{
@@ -207,5 +207,41 @@ func TestParseC8NemotronHOptionsAndRejections(t *testing.T) {
 				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantSub)
 			}
 		})
+	}
+}
+
+func TestNemotronHMambaDtMin(t *testing.T) {
+	t.Parallel()
+	cfg, err := config.Parse([]byte(`{
+		"model_type": "nemotron_h",
+		"vocab_size": 64, "hidden_size": 32, "intermediate_size": 64,
+		"num_attention_heads": 2, "num_key_value_heads": 2, "head_dim": 16,
+		"hybrid_override_pattern": "M*",
+		"mamba_num_heads": 4, "mamba_head_dim": 8, "n_groups": 2, "ssm_state_size": 8,
+		"mamba_dt_min": 0.02
+	}`))
+	if err != nil {
+		t.Fatalf("Parse(mamba_dt_min): %v", err)
+	}
+	if cfg.Mamba2.TimeStepLimit[0] != 0.02 {
+		t.Fatalf("TimeStepLimit[0] = %g, want 0.02", cfg.Mamba2.TimeStepLimit[0])
+	}
+	if _, err := config.Parse([]byte(`{
+		"model_type": "nemotron_h",
+		"vocab_size": 64, "hidden_size": 32, "intermediate_size": 64,
+		"num_attention_heads": 2, "num_key_value_heads": 2, "head_dim": 16,
+		"hybrid_override_pattern": "M*",
+		"mamba_num_heads": 4, "mamba_head_dim": 8, "n_groups": 2, "ssm_state_size": 8,
+		"time_step_min": 0.01, "mamba_dt_min": 0.02
+	}`)); err == nil {
+		t.Fatal("expected error on conflicting time_step_min and mamba_dt_min")
+	}
+	if _, err := config.Parse([]byte(`{
+		"model_type": "llama",
+		"vocab_size": 64, "hidden_size": 32, "intermediate_size": 64,
+		"num_hidden_layers": 1, "num_attention_heads": 2,
+		"mamba_dt_min": 0.02
+	}`)); err == nil {
+		t.Fatal("expected error on mamba_dt_min for llama")
 	}
 }

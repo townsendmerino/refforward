@@ -298,7 +298,7 @@ func TestLoadC8Qwen35Fixtures(t *testing.T) {
 		},
 		{
 			name:    "qwen3_5_dense_rejects_num_experts",
-			json:    `{"model_type":"qwen3_5_text","vocab_size":64,"hidden_size":32,"intermediate_size":64,"num_hidden_layers":2,"num_attention_heads":2,"head_dim":16,"num_experts":4}`,
+			json:    `{"model_type":"qwen3_5_text","vocab_size":64,"hidden_size":32,"intermediate_size":64,"num_hidden_layers":2,"num_attention_heads":2,"num_key_value_heads":2,"head_dim":16,"num_experts":4}`,
 			wantSub: "num_experts",
 		},
 		{
@@ -474,4 +474,116 @@ func TestLoadC8OlmoHybridFixtureAndOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHFHeadDimAndKVHeadDefaults(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		json     string
+		wantKV   int
+		wantHDim int
+	}{
+		{
+			name:     "qwen3_next_defaults",
+			json:     `{"model_type":"qwen3_next","vocab_size":128,"hidden_size":2048,"intermediate_size":4096,"num_hidden_layers":4,"num_attention_heads":16}`,
+			wantKV:   2,
+			wantHDim: 256,
+		},
+		{
+			name:     "qwen3_5_defaults",
+			json:     `{"model_type":"qwen3_5_text","vocab_size":128,"hidden_size":2048,"intermediate_size":4096,"num_hidden_layers":4,"num_attention_heads":16}`,
+			wantKV:   4,
+			wantHDim: 256,
+		},
+		{
+			name:     "qwen3_5_moe_defaults",
+			json:     `{"model_type":"qwen3_5_moe_text","vocab_size":128,"hidden_size":2048,"num_hidden_layers":4,"num_attention_heads":16}`,
+			wantKV:   2,
+			wantHDim: 256,
+		},
+		{
+			name:     "nemotron_h_omitted_defaults",
+			json:     `{"model_type":"nemotron_h","vocab_size":128,"hidden_size":2048,"num_attention_heads":32,"hybrid_override_pattern":"M*"}`,
+			wantKV:   8,
+			wantHDim: 128,
+		},
+		{
+			name:     "nemotron_h_explicit_null_kv_heads_falls_back_to_num_attention_heads",
+			json:     `{"model_type":"nemotron_h","vocab_size":128,"hidden_size":2048,"num_attention_heads":4,"num_key_value_heads":null,"hybrid_override_pattern":"M*"}`,
+			wantKV:   4,
+			wantHDim: 128,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := config.Parse([]byte(tc.json))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if cfg.NumKeyValueHeads != tc.wantKV {
+				t.Errorf("NumKeyValueHeads = %d, want %d", cfg.NumKeyValueHeads, tc.wantKV)
+			}
+			if cfg.HeadDim != tc.wantHDim {
+				t.Errorf("HeadDim = %d, want %d", cfg.HeadDim, tc.wantHDim)
+			}
+		})
+	}
+}
+
+func TestB12AttnOutputGateAndMoEErrorMessages(t *testing.T) {
+	t.Parallel()
+
+	t.Run("qwen3_next_attn_output_gate_true_accepted", func(t *testing.T) {
+		t.Parallel()
+		cfg, err := config.Parse([]byte(`{
+			"model_type": "qwen3_next",
+			"vocab_size": 128, "hidden_size": 64, "intermediate_size": 96,
+			"num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+			"head_dim": 16, "attn_output_gate": true
+		}`))
+		if err != nil {
+			t.Fatalf("Parse(qwen3_next attn_output_gate=true): %v", err)
+		}
+		if !cfg.AttnOutputGate {
+			t.Fatal("expected AttnOutputGate=true")
+		}
+	})
+
+	t.Run("qwen3_next_attn_output_gate_false_specific_error", func(t *testing.T) {
+		t.Parallel()
+		_, err := config.Parse([]byte(`{
+			"model_type": "qwen3_next",
+			"vocab_size": 128, "hidden_size": 64, "intermediate_size": 96,
+			"num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+			"head_dim": 16, "attn_output_gate": false
+		}`))
+		if err == nil || !strings.Contains(err.Error(), "attn_output_gate=false is not implemented for qwen3_next") {
+			t.Fatalf("err = %v, want substring %q", err, "attn_output_gate=false is not implemented for qwen3_next")
+		}
+	})
+
+	t.Run("moe_validate_errors_list_bailing_hybrid", func(t *testing.T) {
+		t.Parallel()
+		fields := []string{
+			`"first_k_dense_replace": 1`,
+			`"n_shared_experts": 1`,
+			`"n_routed_experts": 4`,
+			`"n_group": 2`,
+			`"topk_group": 1`,
+			`"routed_scaling_factor": 1.5`,
+			`"num_mtp_layers": 1`,
+			`"num_nextn_predict_layers": 1`,
+		}
+		for _, field := range fields {
+			raw := `{"model_type":"mixtral","vocab_size":64,"hidden_size":32,"intermediate_size":64,"num_hidden_layers":1,"num_attention_heads":2,"num_local_experts":4,"num_experts_per_tok":2,` + field + `}`
+			_, err := config.Parse([]byte(raw))
+			if err == nil || !strings.Contains(err.Error(), "bailing_hybrid") {
+				t.Errorf("Parse(%s): err = %v, want error mentioning bailing_hybrid", field, err)
+			}
+		}
+	})
 }

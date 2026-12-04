@@ -73,8 +73,8 @@ func resolveMLAFields(raw *rawLlamaConfig) (MLAConfig, error) {
 		return MLAConfig{}, rejectMLAOnlyFields(raw)
 	}
 
-	if raw.NumKeyValueHeads != 0 && raw.NumKeyValueHeads != raw.NumAttentionHeads {
-		return MLAConfig{}, fmt.Errorf("num_key_value_heads (%d) != num_attention_heads (%d) is not implemented for %s", raw.NumKeyValueHeads, raw.NumAttentionHeads, raw.ModelType)
+	if raw.NumKeyValueHeads.Val != nil && *raw.NumKeyValueHeads.Val != raw.NumAttentionHeads {
+		return MLAConfig{}, fmt.Errorf("num_key_value_heads (%d) != num_attention_heads (%d) is not implemented for %s", *raw.NumKeyValueHeads.Val, raw.NumAttentionHeads, raw.ModelType)
 	}
 
 	// q_lora_rank defaults to 1536 in DeepseekV2Config and DeepseekV3Config;

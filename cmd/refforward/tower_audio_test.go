@@ -410,3 +410,60 @@ func TestAudioInputsRejections(t *testing.T) {
 		}
 	})
 }
+
+func TestAudioOutputRowCountMetaValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("voxtral_stale_frames_rejected", func(t *testing.T) {
+		t.Parallel()
+		ckpt := filepath.Join("..", "..", "testdata", "voxtral-tiny")
+		feats := make([]float64, 128*3000)
+		manifest := `{
+			"meta": {
+				"cases": [{"name": "clip0", "windows": 1, "frames": 999, "audio_tokens": 375}]
+			},
+			"passthrough_members": []
+		}`
+		dir := t.TempDir()
+		inPath := filepath.Join(dir, "voxtral_bad_frames.zip")
+		if err := writeDeterministicZip(inPath, []zipMember{
+			{Name: "inputs.json", Data: []byte(manifest)},
+			{Name: "clip0.feats.f32", Data: encodeF32LE(feats)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		err := runAudio([]string{"-ckpt", ckpt, "-inputs", inPath, "-out", filepath.Join(dir, "out.zip"), "-emit", "enc.f32=enc"}, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "frames") {
+			t.Fatalf("voxtral stale frames: err = %v, want frames mismatch error", err)
+		}
+	})
+
+	t.Run("whisper_decoder_stale_n_tokens_rejected", func(t *testing.T) {
+		t.Parallel()
+		ckpt := filepath.Join("..", "..", "testdata", "whisper-tiny-rand")
+		encZip := filepath.Join(ckpt, "golden.zip")
+		inBytes := []byte(`{
+			"meta": {
+				"ids": [3, 17, 99],
+				"start": 3,
+				"cases": [{"name": "clip6s5", "n_tokens": 999}]
+			}
+		}`)
+		dir := t.TempDir()
+		inPath := filepath.Join(dir, "dec_bad_ntokens.json")
+		if err := os.WriteFile(inPath, inBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		err := runAudio([]string{
+			"-ckpt", ckpt, "-kind", "whisper_decoder",
+			"-inputs", inPath, "-enc-zip", encZip,
+			"-out", filepath.Join(dir, "out.zip"),
+			"-emit", "logits.f32=logits",
+		}, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "n_tokens") {
+			t.Fatalf("whisper_decoder stale n_tokens: err = %v, want n_tokens mismatch error", err)
+		}
+	})
+}

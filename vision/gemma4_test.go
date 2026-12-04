@@ -105,6 +105,17 @@ func TestParseGemma4VisionConfigAndRejections(t *testing.T) {
 		}
 	})
 
+	t.Run("omitted_kv_heads_defaults_to_12", func(t *testing.T) {
+		t.Parallel()
+		cfg, err := ParseGemma4VisionConfig([]byte(`{"model_type":"gemma4_vision","num_attention_heads":24}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.NumKeyValueHeads != 12 {
+			t.Fatalf("NumKeyValueHeads = %d, want 12 (HF Gemma4VisionConfig default)", cfg.NumKeyValueHeads)
+		}
+	})
+
 	rejects := []struct {
 		name    string
 		json    string

@@ -401,9 +401,6 @@ func runAudioWhisperEncoder(ckptDir string, meta orderedObject, in parsedAudioIn
 
 	var computed []zipMember
 	for _, c := range cases {
-		if err := validateWhisperEncoderCaseMeta(c.name, c.obj, cfg); err != nil {
-			return nil, fmt.Errorf("meta validation: %w", err)
-		}
 		featsRaw, ok := in.members[c.name+".feats.f32"]
 		if !ok {
 			return nil, fmt.Errorf("inputs zip missing required %q", c.name+".feats.f32")
@@ -419,6 +416,17 @@ func runAudioWhisperEncoder(ckptDir string, meta orderedObject, in parsedAudioIn
 		enc, err := m.Encode(feats)
 		if err != nil {
 			return nil, fmt.Errorf("whisper encode %s: %w", c.name, err)
+		}
+		encWidth := 0
+		if len(enc) > 0 {
+			encWidth = len(enc[0])
+		}
+		if len(enc) != cfg.MaxSourcePositions || encWidth != cfg.DModel {
+			return nil, fmt.Errorf("whisper encode %s: output shape [%d][%d] != [%d][%d]",
+				c.name, len(enc), encWidth, cfg.MaxSourcePositions, cfg.DModel)
+		}
+		if err := validateWhisperEncoderCaseMeta(c.name, c.obj, len(enc), encWidth); err != nil {
+			return nil, fmt.Errorf("meta validation: %w", err)
 		}
 		for _, sp := range specs {
 			computed = append(computed, zipMember{
@@ -520,10 +528,20 @@ func runAudioWhisperDecoder(ckptDir, encZipPath string, meta orderedObject, in p
 		}
 
 		var logitsFlat []float64
+		var logitsRows int
 		if needLogits {
 			logits2D, err := m.DecodeLogits(ids, enc)
 			if err != nil {
 				return nil, fmt.Errorf("whisper decode logits %s: %w", c.name, err)
+			}
+			logitsRows = len(logits2D)
+			logitsWidth := 0
+			if logitsRows > 0 {
+				logitsWidth = len(logits2D[0])
+			}
+			if logitsRows != len(ids) || logitsWidth != cfg.VocabSize {
+				return nil, fmt.Errorf("whisper decode logits %s: output shape [%d][%d] != [%d][%d]",
+					c.name, logitsRows, logitsWidth, len(ids), cfg.VocabSize)
 			}
 			logitsFlat = flatten2DFloat64(logits2D)
 		}
@@ -533,6 +551,16 @@ func runAudioWhisperDecoder(ckptDir, encZipPath string, meta orderedObject, in p
 			if err != nil {
 				return nil, fmt.Errorf("whisper greedy continue %s: %w", c.name, err)
 			}
+			if len(greedy) != in.nNew {
+				return nil, fmt.Errorf("whisper greedy continue %s: produced %d tokens, want %d", c.name, len(greedy), in.nNew)
+			}
+		}
+		encWidth := 0
+		if len(enc) > 0 {
+			encWidth = len(enc[0])
+		}
+		if err := validateWhisperDecoderCaseMeta(c.name, c.obj, len(enc), encWidth, logitsRows, needLogits); err != nil {
+			return nil, fmt.Errorf("meta validation: %w", err)
 		}
 
 		cOut := append(orderedObject(nil), c.obj...)
@@ -939,6 +967,7 @@ func runAudioVoxtral(ckptDir string, meta orderedObject, in parsedAudioInputs, s
 		}
 
 		var encAll [][]float64
+		encRows := nWin * cfg.MaxSourcePositions
 		if needEnc {
 			for w, win := range windows {
 				enc, err := am.EncodeWindow(win)
@@ -947,7 +976,18 @@ func runAudioVoxtral(ckptDir string, meta orderedObject, in parsedAudioInputs, s
 				}
 				encAll = append(encAll, enc...)
 			}
+			encWidth := 0
+			if len(encAll) > 0 {
+				encWidth = len(encAll[0])
+			}
+			if len(encAll) != nWin*cfg.MaxSourcePositions || encWidth != cfg.AudioHiddenSize {
+				return nil, fmt.Errorf("voxtral encode %s: output shape [%d][%d] != [%d][%d]",
+					c.name, len(encAll), encWidth, nWin*cfg.MaxSourcePositions, cfg.AudioHiddenSize)
+			}
+			encRows = len(encAll)
 		}
+		tokensPerWin := (cfg.MaxSourcePositions * cfg.AudioHiddenSize) / cfg.AudioInterSize
+		audioTokens := nWin * tokensPerWin
 		var embeds [][]float64
 		var embedsFlat []float64
 		if needEmbeds {
@@ -955,10 +995,18 @@ func runAudioVoxtral(ckptDir string, meta orderedObject, in parsedAudioInputs, s
 			if err != nil {
 				return nil, fmt.Errorf("voxtral audio features %s: %w", c.name, err)
 			}
+			embWidth := 0
+			if len(embeds) > 0 {
+				embWidth = len(embeds[0])
+			}
+			if len(embeds) != nWin*tokensPerWin || embWidth != cfg.TextHiddenSize {
+				return nil, fmt.Errorf("voxtral audio features %s: output shape [%d][%d] != [%d][%d]",
+					c.name, len(embeds), embWidth, nWin*tokensPerWin, cfg.TextHiddenSize)
+			}
+			audioTokens = len(embeds)
 			embedsFlat = flatten2DFloat64(embeds)
 		}
-		tokensPerWin := (cfg.MaxSourcePositions * cfg.AudioHiddenSize) / cfg.AudioInterSize
-		if err := validateVoxtralCaseMeta(c.name, c.obj, nWin, nWin*tokensPerWin); err != nil {
+		if err := validateVoxtralCaseMeta(c.name, c.obj, nWin, encRows, audioTokens); err != nil {
 			return nil, fmt.Errorf("meta validation: %w", err)
 		}
 

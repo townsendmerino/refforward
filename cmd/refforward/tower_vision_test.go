@@ -239,4 +239,52 @@ func TestVisionInputsAndEmbeddedWeightsRejections(t *testing.T) {
 			t.Fatalf("grid_field conflict: err = %v, want disagrees error", err)
 		}
 	})
+
+	t.Run("pixtral_nested_config_meta_rejected", func(t *testing.T) {
+		t.Parallel()
+		ckpt := filepath.Join("..", "..", "testdata", "pixtral-vision-tiny")
+		goldenPath := filepath.Join("..", "..", "testdata", "pixtral_vision_golden.json")
+		raw, err := os.ReadFile(goldenPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var golden orderedObject
+		if err := json.Unmarshal(raw, &golden); err != nil {
+			t.Fatal(err)
+		}
+		var baseMeta orderedObject
+		for _, f := range golden {
+			if f.Key != "stages" && f.Key != "alone" {
+				baseMeta = append(baseMeta, f)
+			}
+		}
+
+		for _, tc := range []struct {
+			name    string
+			key     string
+			val     string
+			wantSub string
+		}{
+			{"config_hidden_size", "config", `{"hidden_size":999}`, "meta.config.hidden_size"},
+			{"vision_config_patch_size", "vision_config", `{"patch_size":99}`, "meta.vision_config.patch_size"},
+			{"config_rope_theta", "config", `{"rope_theta":1234}`, "meta.config.rope_theta"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				meta := append(orderedObject(nil), baseMeta...)
+				meta.set(tc.key, json.RawMessage(tc.val))
+				metaRaw, _ := json.Marshal(meta)
+				inBytes, _ := json.Marshal(orderedObject{{Key: "meta", Raw: metaRaw}})
+				dir := t.TempDir()
+				inPath := filepath.Join(dir, "in.json")
+				if err := os.WriteFile(inPath, inBytes, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				var stderr bytes.Buffer
+				err := runVision([]string{"-ckpt", ckpt, "-inputs", inPath, "-out", filepath.Join(dir, "out.json")}, &stderr)
+				if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+					t.Fatalf("pixtral %s: err = %v, want substring %q", tc.name, err, tc.wantSub)
+				}
+			})
+		}
+	})
 }

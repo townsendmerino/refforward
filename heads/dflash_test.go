@@ -532,6 +532,13 @@ func TestDFlashConfigRejectsUnsupported(t *testing.T) {
 	}{
 		{"bad_act", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"hidden_act":"gelu"}`},
 		{"bad_rope_type", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"rope_parameters":{"rope_type":"yarn","rope_theta":10000}}`},
+		{"rope_scaling_yarn", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"rope_scaling":{"rope_type":"yarn","factor":4.0}}`},
+		{"rope_scaling_legacy_type", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"rope_scaling":{"type":"linear","factor":2.0}}`},
+		{"layer_types_sliding", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"layer_types":["sliding_attention"]}`},
+		{"sliding_window", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"sliding_window":128}`},
+		{"use_sliding_window", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"use_sliding_window":true}`},
+		{"partial_rotary_top", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"partial_rotary_factor":0.5}`},
+		{"partial_rotary_in_rope_params", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"rope_parameters":{"rope_type":"default","partial_rotary_factor":0.5}}`},
 		{"no_taps", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4}`},
 		{"conflict_block", `{"hidden_size":8,"intermediate_size":16,"num_hidden_layers":1,"num_attention_heads":2,"block_size":4,"target_layer_ids":[0],"dflash_config":{"block_size":8}}`},
 	}
@@ -541,8 +548,8 @@ func TestDFlashConfigRejectsUnsupported(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(tc.json), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := LoadDFlash(dir); err == nil {
-				t.Errorf("LoadDFlash(%s): expected error, got nil", tc.name)
+			if _, _, err := parseRawBlockDraftConfig(dir); err == nil {
+				t.Errorf("parseRawBlockDraftConfig(%s): expected error, got nil", tc.name)
 			}
 		})
 	}

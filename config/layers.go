@@ -246,7 +246,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 	chunks := make([]int, n)
 
 	switch raw.ModelType {
-	case "mistral", "ministral3":
+	case "mistral", "ministral3", "phi3":
 		sw := 0
 		if raw.SlidingWindow != nil {
 			sw = *raw.SlidingWindow

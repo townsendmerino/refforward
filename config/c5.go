@@ -36,6 +36,12 @@ func resolveC5Fields(raw *rawLlamaConfig) (logitScale float64, err error) {
 		return 0, fmt.Errorf("sliding_window_pattern is only implemented for cohere2 and gemma3, not %q", raw.ModelType)
 	}
 
+	if raw.ModelType == "cohere2" && raw.PositionEmbeddingType != nil {
+		if *raw.PositionEmbeddingType != "" && *raw.PositionEmbeddingType != "rope_gptj" {
+			return 0, fmt.Errorf("position_embedding_type=%q is not implemented for cohere2 (only null or rope_gptj)", *raw.PositionEmbeddingType)
+		}
+	}
+
 	if raw.ModelType != "cohere" && raw.ModelType != "cohere2" {
 		if raw.LogitScale != nil {
 			return 0, fmt.Errorf("logit_scale is only implemented for cohere and cohere2, not %q", raw.ModelType)
@@ -146,8 +152,8 @@ func normalizeGPT2Raw(raw *rawLlamaConfig) error {
 	if raw.MaxPositionEmbeddings <= 0 {
 		return fmt.Errorf("n_positions (max_position_embeddings) must be positive for gpt2, got %d", raw.MaxPositionEmbeddings)
 	}
-	if raw.NumKeyValueHeads != 0 && raw.NumKeyValueHeads != raw.NumAttentionHeads {
-		return fmt.Errorf("num_key_value_heads (%d) != num_attention_heads (%d) is not implemented for gpt2", raw.NumKeyValueHeads, raw.NumAttentionHeads)
+	if raw.NumKeyValueHeads.Val != nil && *raw.NumKeyValueHeads.Val != raw.NumAttentionHeads {
+		return fmt.Errorf("num_key_value_heads (%d) != num_attention_heads (%d) is not implemented for gpt2", *raw.NumKeyValueHeads.Val, raw.NumAttentionHeads)
 	}
 	if raw.HeadDim != 0 && raw.NumAttentionHeads > 0 && raw.HeadDim != raw.HiddenSize/raw.NumAttentionHeads {
 		return fmt.Errorf("custom head_dim (%d) is not implemented for gpt2", raw.HeadDim)

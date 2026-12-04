@@ -56,6 +56,9 @@ func TestAnchorWhisperTinyEncoder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Encode(%s): %v", tc.Name, err)
 			}
+			if len(gotEnc2D) != tc.Frames || (len(gotEnc2D) > 0 && len(gotEnc2D[0]) != tc.DModel) {
+				t.Fatalf("Encode(%s) shape = [%d][%d], want [%d][%d]", tc.Name, len(gotEnc2D), len(gotEnc2D[0]), tc.Frames, tc.DModel)
+			}
 			gotEnc := flatten2D(gotEnc2D)
 			if len(gotEnc) != len(wantEnc) {
 				t.Fatalf("len(enc) = %d, want %d", len(gotEnc), len(wantEnc))

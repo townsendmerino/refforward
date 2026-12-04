@@ -248,6 +248,19 @@ func buildRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, topT
 			MRoPESection: mropeSection,
 		}, queryBeta, queryOrigPos, nil
 
+	case "linear":
+		if src == nil || src.Factor == nil || math.IsNaN(*src.Factor) || math.IsInf(*src.Factor, 0) || *src.Factor <= 0 {
+			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q requires positive factor", srcField, kind)
+		}
+		return RoPE{
+			Type:         "linear",
+			Theta:        theta,
+			RotaryDim:    rotaryDim,
+			MRoPELayout:  mropeLayout,
+			MRoPESection: mropeSection,
+			Factor:       *src.Factor,
+		}, queryBeta, queryOrigPos, nil
+
 	case "dynamic":
 		if maxPos <= 0 {
 			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q requires positive max_position_embeddings, got %d", srcField, kind, maxPos)

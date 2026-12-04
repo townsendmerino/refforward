@@ -44,35 +44,21 @@ per architecture.
   `embedding_gemma2` bidirectional text encoder — done and anchored), C7 Multi-head Latent
   Attention (`deepseek_v3` and `kimi_k2` — done and anchored; `deepseek_v2` implemented with
   synthetic tests, not yet anchored against a committed HF golden), C8 hybrid recurrent/SSM
-  (`lfm2` short-convolution + attention, `granitemoehybrid` and `nemotron_h` Mamba-2 hybrids —
-  done and anchored; DeltaNet, KDA, looped ahead), and vision / audio towers. Each family ships
-  with its own HF anchor golden.
-  (`lfm2` short-convolution + attention, and Gated DeltaNet `qwen3_next`, `qwen3_5`,
-  `qwen3_5_moe`, `olmo_hybrid` — done and anchored; Mamba-2, KDA, looped
-  ahead), and vision / audio towers. Each family ships with its own HF anchor golden.
-  (`lfm2` short-convolution + attention — done and anchored; Mamba-2, DeltaNet, KDA, looped
-  ahead), vision / audio towers, and C11 auxiliary heads and speculative drafters in package
-  `heads` (`dflash`, `dspark`, `clef`, `jev` — implemented with synthetic tests, committed
-  fixtures, and opt-in real/backbone-hidden anchors; released drafter and 9B decision-model
-  checkpoints are not on this machine and `qwen3_5` backbone integration waits on C8 DeltaNet).
-  Each family ships with its own HF anchor golden.
-  (`lfm2` short-convolution + attention — done and anchored; Mamba-2, DeltaNet, KDA, looped
-  ahead), C9 vision encoders & projectors (package `vision`: `siglip`, `siglip2_naflex`,
-  `pixtral` tower & projector, `lfm2_vl` projector — done and anchored; Qwen2.5-VL, Qwen3-VL /
-  3.5, GLM-OCR, and Gemma 4 vision towers ahead), and audio towers. Each family ships with its own HF anchor golden.
-  (`lfm2` short-convolution + attention — done and anchored; `bailing_hybrid` Kimi Delta
-  Attention + MLA — done and anchored against its hand-assembled oracle and fla's
-  `naive_recurrent_kda`; Mamba-2, DeltaNet, looped ahead), and vision / audio towers. Each family ships with its own HF anchor golden.
-  `pixtral` tower & projector, `lfm2_vl` projector, `qwen2_5_vl` tower, `qwen3_vl` / `qwen3_5`
-  tower, `glm_ocr` tower, and `gemma4` vision tower & multimodal embedder — done and anchored), and audio towers. Each family ships with its own HF anchor golden.
-  (`lfm2` short-convolution + attention — done and anchored; Mamba-2, DeltaNet, KDA, looped
-  ahead), vision towers, and C10 audio encoders / ASR (package `audio`: `whisper`
-  encoder, decoder, and greedy continuation; `voxtral` audio encoder and multimodal
-  projector; `qwen3_asr` audio encoder and multimodal projector; and `gemma4_audio`
-  conformer audio tower and multimodal embedder — done, anchored on `whisper-tiny-rand`,
-  `qwen3asr-tiny`, and `gemma4-audio-tiny`, with `voxtral-tiny` verified against HF
-  float64 outside the suite because its golden stores raw PCM rather than log-mel
-  features; e2e VL composition ahead). Each family ships with its own HF anchor golden.
+  (`lfm2` short-convolution + attention, `granitemoehybrid` and `nemotron_h` Mamba-2 hybrids,
+  Gated DeltaNet `qwen3_next`, `qwen3_5`, `qwen3_5_moe`, and `olmo_hybrid`, and
+  `bailing_hybrid` Kimi Delta Attention + MLA — done and anchored; looped ahead), C9 vision
+  encoders & projectors (package `vision`: `siglip`, `siglip2_naflex`, `pixtral` tower &
+  projector, `lfm2_vl` projector, `qwen2_5_vl` tower, `qwen3_vl` / `qwen3_5` tower, `glm_ocr`
+  tower, and `gemma4` vision tower & multimodal embedder — done and anchored), C10 audio
+  encoders / ASR (package `audio`: `whisper` encoder, decoder, and greedy continuation;
+  `voxtral` audio encoder and multimodal projector; `qwen3_asr` audio encoder and multimodal
+  projector; and `gemma4_audio` conformer audio tower and multimodal embedder — done, anchored
+  on `whisper-tiny-rand`, `qwen3asr-tiny`, and `gemma4-audio-tiny`, with `voxtral-tiny` verified
+  against HF float64 outside the suite because its golden stores raw PCM rather than log-mel
+  features), and C11 auxiliary heads and speculative drafters (package `heads`: `dflash`,
+  `dspark`, `clef`, and `jev` — done; `clef-tiny` and `jev-tiny` anchored end-to-end with the
+  `qwen3_5` backbone in `cmd/refforward`, plus synthetic tests and opt-in anchors for released
+  4B/9B checkpoints). Each family ships with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.
@@ -124,24 +110,16 @@ per architecture.
      `continuation_ids`, `stats`, `top_k`, `sample`, `scalar_position_logits_cosine`,
      `all_argmax`, `all_logits`, `ple_inputs`), preserves
      exact key order, and writes the optional `-full-out` companion file, while leaving the
-     no-subcommand CLI output unchanged. This covers 44 of 46 anchored goinfer decoder goldens
+     no-subcommand CLI output unchanged. This covers 50 of 53 anchored goinfer decoder goldens
      (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, `qwen3_real`, 10 Gemma 1–4 decoder
      goldens, one of them the released Gemma 3 270M, `deepseek_tiny_text` / `kimi_tiny_text`,
-     `lfm2_tiny_text` / `lfm2_real`, `granite_tiny_text`, and `nemotron_tiny_text` /
-     `nemotron3nano_tiny_text`); only the
-     no-subcommand CLI output unchanged. This covers 42 of 44 anchored goinfer decoder goldens
-     (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, `qwen3_real`, 10 Gemma 1–4 decoder
-     goldens, one of them the released Gemma 3 270M, `deepseek_tiny_text` / `kimi_tiny_text`,
-     `lfm2_tiny_text` / `lfm2_real`, and `bailing_hybrid_forward`); only the
-     standalone `glm_ocr_rope` op golden (no checkpoint/forward) and `flint_tiny`'s embedded
-     no-subcommand CLI output unchanged. This covers 46 of 49 anchored goinfer decoder goldens
-     (including M-RoPE `glm_ocr_tiny_mrope`, `gpt2_forward`, `qwen3_real`, 10 Gemma 1–4 decoder
-     goldens, one of them the released Gemma 3 270M, `deepseek_tiny_text` / `kimi_tiny_text`,
-     `lfm2_tiny_text` / `lfm2_real`, `qwen3next_tiny_text` / `qwen35_forward` /
-     `qwen3_5_tiny_text` / `qwen3_5_moe_tiny_text`, and `olmo_hybrid_forward`); only the
-     standalone `glm_ocr_rope` op golden (no checkpoint/forward), the standalone `qwen35_deltanet`
-     single-layer op golden, and `flint_tiny`'s embedded
-     `window_513` config-override multi-checkpoint section remain outside single-prompt decode.
+     `lfm2_tiny_text` / `lfm2_real`, `granite_tiny_text`, `nemotron_tiny_text` /
+     `nemotron3nano_tiny_text`, `qwen3next_tiny_text` / `qwen35_forward` /
+     `qwen3_5_tiny_text` / `qwen3_5_moe_tiny_text`, `olmo_hybrid_forward`, and
+     `bailing_hybrid_forward`); only the standalone `glm_ocr_rope` op golden (no
+     checkpoint/forward), the standalone `qwen35_deltanet` single-layer op golden, and
+     `flint_tiny`'s embedded `window_513` config-override multi-checkpoint section remain
+     outside single-prompt decode.
 
   **Vision towers and multimodal projectors (`refforward vision`):** follows the same
   `{"meta": {...}, "tiles"?: ..., "floats"?: ..., "grid_field"?: ..., "key_order"?: [...]}` inputs

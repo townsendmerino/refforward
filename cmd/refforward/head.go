@@ -150,6 +150,12 @@ func runHead(args []string, stderr io.Writer) error {
 	if *topKFlag <= 0 {
 		return fmt.Errorf("-top-k must be positive, got %d", *topKFlag)
 	}
+	if *adapter != "" && *backbone == "" {
+		return fmt.Errorf("-adapter requires -backbone")
+	}
+	if *adapter != "" && *noAdapter {
+		return fmt.Errorf("-adapter and -no-adapter cannot both be set")
+	}
 
 	var emitSet bool
 	fs.Visit(func(f *flag.Flag) {
@@ -170,6 +176,10 @@ func runHead(args []string, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
+	}
+
+	if *adapter != "" && kind != hkindJEV {
+		return fmt.Errorf("-adapter is only supported for -kind jev, not %q", kind)
 	}
 
 	emitStr := *emitFlag
@@ -311,6 +321,9 @@ type clefInputQuestion struct {
 }
 
 func runHeadClef(opts headRunOptions) (err error) {
+	if opts.backbone != "" && opts.refOut != "" {
+		return fmt.Errorf("-ref-out is not supported with -backbone for clef")
+	}
 	head, err := heads.LoadClefHead(opts.ckpt)
 	if err != nil {
 		return fmt.Errorf("load clef head: %w", err)
@@ -346,6 +359,9 @@ func runHeadClef(opts headRunOptions) (err error) {
 	outItems := make([]orderedObject, 0, len(opts.in.items))
 	for i, rawItem := range opts.in.items {
 		pass, priv := splitItemPrivateFields(rawItem, clefPrivateKeys)
+		if err := rejectStaleComputedItemFields(pass, hkindClef, false); err != nil {
+			return fmt.Errorf("item %d: %w", i, err)
+		}
 		itemOrder, err := resolveItemKeyOrder(priv, opts.in.itemKeyOrder)
 		if err != nil {
 			return fmt.Errorf("item %d: %w", i, err)
@@ -496,7 +512,10 @@ func resolveClefPrecomputedInputs(
 		return nil, nil, fmt.Errorf("item %d requires -backbone, inline lm_head_rows, or -ref-in directory with <tag>.rows.f32", idx)
 	}
 
-	if refOutDir != "" && tag != "" {
+	if refOutDir != "" {
+		if tag == "" {
+			return nil, nil, fmt.Errorf("item %d requires tag when -ref-out is set", idx)
+		}
 		if err := writeF32MatrixFile(filepath.Join(refOutDir, tag+".hidden.f32"), hidden); err != nil {
 			return nil, nil, fmt.Errorf("item %d write %s.hidden.f32: %w", idx, tag, err)
 		}
@@ -541,6 +560,9 @@ var jevPrivateKeys = map[string]bool{
 }
 
 func runHeadJEV(opts headRunOptions) (err error) {
+	if opts.refOut != "" {
+		return fmt.Errorf("-ref-out is not supported for jev")
+	}
 	head, err := heads.LoadJEVHead(opts.ckpt)
 	if err != nil {
 		return fmt.Errorf("load jev head: %w", err)
@@ -647,6 +669,9 @@ func runHeadJEV(opts headRunOptions) (err error) {
 			temp   float64
 		)
 		hasHiddenSource := bb != nil || priv["hidden"] != nil || refStore != nil
+		if err := rejectStaleComputedItemFields(pass, hkindJEV, !needLogits && !hasHiddenSource); err != nil {
+			return fmt.Errorf("case %d: %w", i, err)
+		}
 		if needLogits || hasHiddenSource {
 			nOpts, err := parseJEVOptionCount(pass, i)
 			if err != nil {
@@ -771,41 +796,44 @@ func resolveFusedContext(
 	refStore *safetensors.Store,
 	numTaps int,
 	fuse func([][][]float64) ([][]float64, error),
-) ([][]float64, error) {
+) ([][]float64, bool, error) {
 	if r, ok := priv["taps"]; ok {
 		var taps [][][]float64
 		if err := json.Unmarshal(r, &taps); err != nil {
-			return nil, fmt.Errorf("trace %q taps: %w", name, err)
+			return nil, false, fmt.Errorf("trace %q taps: %w", name, err)
 		}
-		return fuse(taps)
+		fc, err := fuse(taps)
+		return fc, err == nil, err
 	}
 	if r, ok := priv["fused_context"]; ok {
 		var fc [][]float64
 		if err := json.Unmarshal(r, &fc); err != nil {
-			return nil, fmt.Errorf("trace %q fused_context: %w", name, err)
+			return nil, false, fmt.Errorf("trace %q fused_context: %w", name, err)
 		}
-		return fc, nil
+		return fc, false, nil
 	}
 	if refStore != nil {
 		if refStore.Has(name + "/fused_context") {
-			return readSafetensorsMatrix2D(refStore, name+"/fused_context")
+			fc, err := readSafetensorsMatrix2D(refStore, name+"/fused_context")
+			return fc, false, err
 		}
 		if numTaps > 0 && refStore.Has(name+"/taps.0") {
 			taps := make([][][]float64, numTaps)
 			for k := range numTaps {
 				m, err := readSafetensorsMatrix2D(refStore, fmt.Sprintf("%s/taps.%d", name, k))
 				if err != nil {
-					return nil, fmt.Errorf("trace %q tap %d: %w", name, k, err)
+					return nil, false, fmt.Errorf("trace %q tap %d: %w", name, k, err)
 				}
 				taps[k] = m
 			}
-			return fuse(taps)
+			fc, err := fuse(taps)
+			return fc, err == nil, err
 		}
 	}
-	return nil, fmt.Errorf("trace %q missing fused_context or taps (provide inline or via -ref-in)", name)
+	return nil, false, fmt.Errorf("trace %q missing fused_context or taps (provide inline or via -ref-in)", name)
 }
 
-func buildBlockDraftTensorStats(fusedCtx, blockIn [][]float64, layerOuts [][][]float64, trunkOut [][]float64) (orderedObject, error) {
+func buildBlockDraftTensorStats(fusedCtx [][]float64, fusedComputed bool, blockIn [][]float64, blockInComputed bool, layerOuts [][][]float64, trunkOut [][]float64) (orderedObject, error) {
 	out := make(orderedObject, 0, len(layerOuts)+3)
 	add := func(key string, mat [][]float64) error {
 		b, err := json.Marshal(computeHeadTensorStats(mat))
@@ -815,11 +843,15 @@ func buildBlockDraftTensorStats(fusedCtx, blockIn [][]float64, layerOuts [][][]f
 		out = append(out, jsonField{Key: key, Raw: b})
 		return nil
 	}
-	if err := add("fused_context", fusedCtx); err != nil {
-		return nil, err
+	if fusedComputed {
+		if err := add("fused_context", fusedCtx); err != nil {
+			return nil, err
+		}
 	}
-	if err := add("block_in", blockIn); err != nil {
-		return nil, err
+	if blockInComputed {
+		if err := add("block_in", blockIn); err != nil {
+			return nil, err
+		}
 	}
 	for i, lo := range layerOuts {
 		if err := add(fmt.Sprintf("layer_out.%d", i), lo); err != nil {
@@ -931,6 +963,9 @@ func runHeadDFlash(opts headRunOptions) (err error) {
 
 	for i, rawItem := range opts.in.items {
 		pass, priv := splitItemPrivateFields(rawItem, blockDraftPrivateKeys)
+		if err := rejectStaleComputedItemFields(pass, hkindDFlash, false); err != nil {
+			return fmt.Errorf("trace %d: %w", i, err)
+		}
 		itemOrder, err := resolveItemKeyOrder(priv, opts.in.itemKeyOrder)
 		if err != nil {
 			return fmt.Errorf("trace %d: %w", i, err)
@@ -943,12 +978,15 @@ func runHeadDFlash(opts headRunOptions) (err error) {
 			return err
 		}
 
-		fusedCtx, err := resolveFusedContext(name, priv, refStore, len(m.Config().TargetLayerIDs), m.FuseContext)
+		fusedCtx, fusedComputed, err := resolveFusedContext(name, priv, refStore, len(m.Config().TargetLayerIDs), m.FuseContext)
 		if err != nil {
 			return err
 		}
 
-		var blockIn [][]float64
+		var (
+			blockIn         [][]float64
+			blockInComputed bool
+		)
 		switch {
 		case priv["block_in"] != nil:
 			if err := json.Unmarshal(priv["block_in"], &blockIn); err != nil {
@@ -969,6 +1007,7 @@ func runHeadDFlash(opts headRunOptions) (err error) {
 			if err != nil {
 				return fmt.Errorf("trace %q embed block_ids: %w", name, err)
 			}
+			blockInComputed = true
 		default:
 			return fmt.Errorf("trace %q missing block_in (provide inline, via -ref-in, or via -backbone with block_ids)", name)
 		}
@@ -1006,7 +1045,7 @@ func runHeadDFlash(opts headRunOptions) (err error) {
 			var val any
 			switch sp.Quantity {
 			case hqtyTensors:
-				val, err = buildBlockDraftTensorStats(fusedCtx, blockIn, layerOuts, trunkOut)
+				val, err = buildBlockDraftTensorStats(fusedCtx, fusedComputed, blockIn, blockInComputed, layerOuts, trunkOut)
 			case hqtyDraftedIDs:
 				val = draftedIDs
 			case hqtyDraftLogitsTopK:
@@ -1043,8 +1082,12 @@ func runHeadDFlash(opts headRunOptions) (err error) {
 				sh, data := flatten2DF32(mat)
 				refTensors = append(refTensors, safetensorsF32Tensor{Name: name + "/" + key, Shape: sh, Data: data})
 			}
-			add2D("fused_context", fusedCtx)
-			add2D("block_in", blockIn)
+			if fusedComputed {
+				add2D("fused_context", fusedCtx)
+			}
+			if blockInComputed {
+				add2D("block_in", blockIn)
+			}
 			for li, lo := range layerOuts {
 				add2D(fmt.Sprintf("layer_out.%d", li), lo)
 			}
@@ -1108,6 +1151,9 @@ func runHeadDSpark(opts headRunOptions) (err error) {
 
 	for i, rawItem := range opts.in.items {
 		pass, priv := splitItemPrivateFields(rawItem, blockDraftPrivateKeys)
+		if err := rejectStaleComputedItemFields(pass, hkindDSpark, false); err != nil {
+			return fmt.Errorf("trace %d: %w", i, err)
+		}
 		itemOrder, err := resolveItemKeyOrder(priv, opts.in.itemKeyOrder)
 		if err != nil {
 			return fmt.Errorf("trace %d: %w", i, err)
@@ -1120,7 +1166,7 @@ func runHeadDSpark(opts headRunOptions) (err error) {
 			return err
 		}
 
-		fusedCtx, err := resolveFusedContext(name, priv, refStore, len(m.Config().TargetLayerIDs), m.FuseContext)
+		fusedCtx, fusedComputed, err := resolveFusedContext(name, priv, refStore, len(m.Config().TargetLayerIDs), m.FuseContext)
 		if err != nil {
 			return err
 		}
@@ -1132,13 +1178,17 @@ func runHeadDSpark(opts headRunOptions) (err error) {
 			}
 		}
 
-		var blockIn [][]float64
+		var (
+			blockIn         [][]float64
+			blockInComputed bool
+		)
 		switch {
 		case len(blockIDs) > 0:
 			blockIn, err = m.EmbedBlock(blockIDs)
 			if err != nil {
 				return fmt.Errorf("trace %q EmbedBlock: %w", name, err)
 			}
+			blockInComputed = true
 		case priv["block_in"] != nil:
 			if err := json.Unmarshal(priv["block_in"], &blockIn); err != nil {
 				return fmt.Errorf("trace %q block_in: %w", name, err)
@@ -1199,7 +1249,7 @@ func runHeadDSpark(opts headRunOptions) (err error) {
 			var val any
 			switch sp.Quantity {
 			case hqtyTensors:
-				val, err = buildBlockDraftTensorStats(fusedCtx, blockIn, layerOuts, trunkOut)
+				val, err = buildBlockDraftTensorStats(fusedCtx, fusedComputed, blockIn, blockInComputed, layerOuts, trunkOut)
 			case hqtyDraftedIDs:
 				val = sampled
 			case hqtyConfidenceLogits:
@@ -1238,8 +1288,12 @@ func runHeadDSpark(opts headRunOptions) (err error) {
 				sh, data := flatten2DF32(mat)
 				refTensors = append(refTensors, safetensorsF32Tensor{Name: name + "/" + key, Shape: sh, Data: data})
 			}
-			add2D("fused_context", fusedCtx)
-			add2D("block_in", blockIn)
+			if fusedComputed {
+				add2D("fused_context", fusedCtx)
+			}
+			if blockInComputed {
+				add2D("block_in", blockIn)
+			}
 			for li, lo := range layerOuts {
 				add2D(fmt.Sprintf("layer_out.%d", li), lo)
 			}

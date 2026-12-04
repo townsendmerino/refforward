@@ -111,6 +111,9 @@ func TestAnchorPixtralProjectorTiny(t *testing.T) {
 	if cfg.VisionHiddenSize != g.VisionHidden || cfg.TextHiddenSize != g.TextHidden {
 		t.Fatalf("config dims (%d, %d) != golden (%d, %d)", cfg.VisionHiddenSize, cfg.TextHiddenSize, g.VisionHidden, g.TextHidden)
 	}
+	if cfg.VisionFeatureLayer != -1 {
+		t.Fatalf("VisionFeatureLayer = %d, want -1", cfg.VisionFeatureLayer)
+	}
 
 	proj, err := NewPixtralProjectorFromWeights(cfg, PixtralProjectorWeights{
 		NormWeight:    g.Weights["norm.weight"],
@@ -175,6 +178,8 @@ func TestParsePixtralConfigAndRejections(t *testing.T) {
 	}{
 		{"bad_model_type", `{"model_type":"lfm2_vl"}`, "mistral3"},
 		{"multi_feature_layer", `{"model_type":"mistral3","vision_feature_layer":[-1,-2]}`, "multi-layer"},
+		{"non_last_feature_layer_int", `{"model_type":"mistral3","vision_feature_layer":-2}`, "vision_feature_layer"},
+		{"non_last_feature_layer_list", `{"model_type":"mistral3","vision_feature_layer":[-2]}`, "vision_feature_layer"},
 		{"zero_merge", `{"model_type":"mistral3","spatial_merge_size":0}`, "spatial_merge_size"},
 		{"bad_act", `{"model_type":"mistral3","projector_hidden_act":"relu"}`, "relu"},
 		{"zero_eps", `{"model_type":"mistral3","text_config":{"rms_norm_eps":0}}`, "rms_norm_eps"},

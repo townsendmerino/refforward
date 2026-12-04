@@ -11,79 +11,77 @@
 // bit-identical on every architecture (see docs/plan.md).
 //
 // Supported decoder families are llama, qwen2, qwen3, mistral (full and sliding
-// window), phi3, internlm2, internlm3, dense granite, smollm3, ministral3, olmo3,
-// spark2_5, the text decoders of glm_ocr, qwen2_5_vl, and qwen3_vl, cohere,
-// cohere2, gpt2, gemma, gemma2, gemma3 (text), gemma4 (text: dense, MoE, K=V,
-// and E-model PLE/KV-sharing), sparse MoE decoders mixtral, qwen2_moe
+// window), phi3 (full and sliding window), internlm2, internlm3, dense granite,
+// smollm3, ministral3 (standalone or mistral3 VL wrapper), olmo3, spark2_5, the
+// text decoders of glm_ocr, qwen2_5_vl, qwen3_vl, qwen3_asr, and voxtral,
+// cohere, cohere2, gpt2, gemma, gemma2, gemma3 (text), gemma4 (text: dense,
+// MoE, K=V, and E-model PLE/KV-sharing), sparse MoE decoders mixtral, qwen2_moe
 // (implemented with synthetic tests, not yet anchored), qwen3_moe, glm4_moe,
-// flint, llama4 (text), and laguna, Multi-head Latent Attention (MLA)
-// decoders deepseek_v2 (implemented with synthetic tests, not yet anchored),
-// deepseek_v3, and kimi_k2, plus hybrid decoders lfm2 (short-convolution +
-// attention), granitemoehybrid (Mamba-2 + attention + MoE/shared MLP),
-// nemotron_h (single-op Mamba-2 / NoPE attention / non-gated relu^2 MLP & MoE),
-// and qwen3_next, qwen3_5 (text), qwen3_5_moe (text) and olmo_hybrid (Gated DeltaNet +
-// attention), and bailing_hybrid (Kimi Delta Attention + MLA). Family differences map
-// onto shared, named mechanisms on llamaLayer: fused, grouped, or zero-copy
-// transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr, gpt2, llama4),
-// learned absolute position embeddings (gpt2), sqrt(hidden) embedding scaling
-// (gemma, gemma2, gemma3, gemma4), per-layer query head counts (laguna) and
-// per-layer KV head counts / head_dim / double-wide MLP widths (gemma4),
-// Multi-head Latent Attention with optional q-LoRA bottleneck, compressed KV
-// latent with RMSNorm, decoupled RoPE on qk_rope_head_dim (V2 complex-form
-// pairwise, V3/Kimi rope_interleave pair-to-half-split, or NeoX), separate
-// v_head_dim, and YaRN mscale_all_dim attention scaling (deepseek_v2,
-// deepseek_v3, kimi_k2), per-layer depthwise causal short convolution
-// interleaved with full GQA attention (lfm2), per-layer Mamba-2 selective state
-// space mixers (causal depthwise conv1d + SiLU, sequential float64 scan with
-// A_log/D/dt_bias/time_step_limit/n_groups, whole-vector or grouped gated
-// RMSNorm) interleaved with attention, MLP, or MoE blocks (granitemoehybrid,
-// nemotron_h), single-op-per-block layout with non-gated relu^2 dense/MoE FFN
-// and optional MoE latent projections (nemotron_h),
-// interleaved with full GQA attention (lfm2), per-layer Gated DeltaNet linear
-// attention (depthwise causal conv1d + SiLU, grouped value heads, L2 Q/K norm,
-// optional negative-eigenvalue write-gate scaling, sequential gated delta-rule
-// recurrence, and per-head gated RMSNorm) interleaved with full GQA attention
-// (qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid),
-// pairwise, V3/Kimi/bailing_hybrid rope_interleave pair-to-half-split, or NeoX),
-// separate v_head_dim, optional head-wise sigmoid output gating (bailing_hybrid),
-// and YaRN mscale_all_dim attention scaling (deepseek_v2,
-// deepseek_v3, kimi_k2, bailing_hybrid), per-layer depthwise causal short
-// convolution interleaved with full GQA attention (lfm2), per-layer Kimi Delta
-// Attention with per-stream causal conv+SiLU, L2 QK norm, lower-bound per-channel
-// decay, sequential delta-rule recurrence, and sigmoid-gated RMSNorm interleaved
-// with MLA (bailing_hybrid),
-// per-layer sliding-window and chunked causal masks (mistral, ministral3, olmo3,
-// smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2, mixtral, qwen2_moe, qwen3_moe,
-// flint, llama4, laguna, gemma2, gemma3, gemma4), learned per-head attention
-// sinks (flint), per-layer RoPE on/off (smollm3, cohere2, flint, llama4 NoPE;
-// olmo_hybrid NoPE when rope_theta is null; gpt2), per-layer dual RoPE thetas (gemma3, gemma4), partial RoPE on a prefix
-// of head_dim (spark2_5, glm_ocr, glm4_moe, laguna, qwen3_next, qwen3_5, qwen3_5_moe) and proportional partial
-// RoPE over full head_dim (gemma4), YaRN inverse frequencies and attention
-// scaling (ministral3, olmo3, laguna, deepseek_v2, deepseek_v3, kimi_k2),
-// GPT-J/complex pairwise RoPE (cohere,
-// cohere2, llama4, deepseek_v2) and three-stream M-RoPE in chunked (qwen2_5_vl),
-// interleaved
-// (qwen3_vl, qwen3_5, qwen3_5_moe), and pairwise (glm_ocr) layouts, per-head (qwen3, qwen3_vl,
-// qwen3_moe, glm4_moe, flint, laguna, gemma3, gemma4, lfm2, qwen3_next, qwen3_5, qwen3_5_moe), whole-vector (olmo3, olmo_hybrid),
-// and post-RoPE parameter-free L2 (llama4) QK-norm, weightless per-head V-norm
-// and K=V global attention (gemma4), cross-layer KV sharing (gemma4 E-models),
-// RMSNorm vs add-one RMSNorm (gemma, gemma2, gemma3, qwen3_next, qwen3_5, qwen3_5_moe) vs LayerNorm with bias
+// flint, llama4 (text), and laguna, Multi-head Latent Attention (MLA) decoders
+// deepseek_v2 (implemented with synthetic tests, not yet anchored), deepseek_v3,
+// and kimi_k2, plus hybrid decoders lfm2 (short-convolution + attention),
+// granitemoehybrid (Mamba-2 + attention + MoE/shared MLP), nemotron_h
+// (single-op Mamba-2 / NoPE attention / non-gated relu^2 MLP & MoE), qwen3_next,
+// qwen3_5 (text), qwen3_5_moe (text), and olmo_hybrid (Gated DeltaNet +
+// attention), and bailing_hybrid (Kimi Delta Attention + MLA). Family
+// differences map onto shared, named mechanisms on llamaLayer: fused, grouped,
+// or zero-copy transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr,
+// gpt2, llama4), learned absolute position embeddings (gpt2), sqrt(hidden)
+// embedding scaling (gemma, gemma2, gemma3, gemma4), per-layer query head counts
+// (laguna) and per-layer KV head counts / head_dim / double-wide MLP widths
+// (gemma4), Multi-head Latent Attention with optional q-LoRA bottleneck,
+// compressed KV latent with RMSNorm, decoupled RoPE on qk_rope_head_dim (V2
+// complex-form pairwise, V3/Kimi/bailing_hybrid rope_interleave
+// pair-to-half-split, or NeoX), separate v_head_dim, optional head-wise sigmoid
+// output gating (bailing_hybrid), and YaRN mscale_all_dim attention scaling
+// (deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid), per-layer depthwise
+// causal short convolution interleaved with full GQA attention (lfm2), per-layer
+// Mamba-2 selective state space mixers (causal depthwise conv1d + SiLU,
+// sequential float64 scan with A_log/D/dt_bias/time_step_limit/n_groups,
+// whole-vector or grouped gated RMSNorm) interleaved with attention, MLP, or MoE
+// blocks (granitemoehybrid, nemotron_h), single-op-per-block layout with
+// non-gated relu^2 dense/MoE FFN and optional MoE latent projections
+// (nemotron_h), per-layer Gated DeltaNet linear attention (depthwise causal
+// conv1d + SiLU, grouped value heads, L2 Q/K norm, optional negative-eigenvalue
+// write-gate scaling, sequential gated delta-rule recurrence, and per-head gated
+// RMSNorm) interleaved with full GQA attention (qwen3_next, qwen3_5,
+// qwen3_5_moe, olmo_hybrid), per-layer Kimi Delta Attention with per-stream
+// causal conv+SiLU, L2 QK norm, lower-bound per-channel decay, sequential
+// delta-rule recurrence, and sigmoid-gated RMSNorm interleaved with MLA
+// (bailing_hybrid), per-layer sliding-window and chunked causal masks (mistral,
+// ministral3, phi3, olmo3, smollm3, qwen3, spark2_5, qwen2_5_vl, cohere2,
+// mixtral, qwen2_moe, qwen3_moe, flint, llama4, laguna, gemma2, gemma3, gemma4),
+// learned per-head attention sinks (flint), per-layer RoPE on/off (smollm3,
+// cohere2, flint, llama4 NoPE; granitemoehybrid position_embedding_type=nope;
+// olmo_hybrid NoPE when rope_theta is null; gpt2), per-layer dual RoPE thetas
+// (gemma3, gemma4), linear RoPE scaling (gemma3), partial RoPE on a prefix of
+// head_dim (spark2_5, glm_ocr, glm4_moe, laguna, qwen3_next, qwen3_5,
+// qwen3_5_moe) and proportional partial RoPE over full head_dim (gemma4), YaRN
+// inverse frequencies and attention scaling (ministral3, olmo3, laguna,
+// deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid), GPT-J/complex pairwise
+// RoPE (cohere, cohere2, llama4, deepseek_v2) and three-stream M-RoPE in chunked
+// (qwen2_5_vl), interleaved (qwen3_vl, qwen3_5, qwen3_5_moe), and pairwise
+// (glm_ocr) layouts, per-head (qwen3, qwen3_vl, qwen3_asr, qwen3_moe, glm4_moe,
+// flint, laguna, gemma3, gemma4, lfm2, qwen3_next, qwen3_5, qwen3_5_moe),
+// whole-vector (olmo3, olmo_hybrid), and post-RoPE parameter-free L2 (llama4)
+// QK-norm, weightless per-head V-norm and K=V global attention (gemma4),
+// cross-layer KV sharing (gemma4 E-models), RMSNorm vs add-one RMSNorm (gemma,
+// gemma2, gemma3, qwen3_next, qwen3_5, qwen3_5_moe) vs LayerNorm with bias
 // (gpt2) or bias-free LayerNorm (cohere, cohere2), post-only (olmo3, olmo_hybrid
-// full-attention layers), 4-norm
-// sandwich (glm_ocr, gemma2, gemma3, gemma4), and parallel attn+MLP (cohere,
-// cohere2) norm placement, attention and final logit softcapping (gemma2,
-// gemma4), query_pre_attn_scalar scaling (gemma2, gemma3), per-head sigmoid
-// (spark2_5), per-element fused-Q sigmoid (qwen3_next, qwen3_5, qwen3_5_moe), and per-head/per-element softplus (laguna) attention output gating,
-// exact-erf GeGLU (spark2_5), tanh-approximate GeGLU (gemma, gemma2, gemma3,
-// gemma4), and non-gated tanh-GELU MLP (gpt2), sparse MoE FFN with shared
-// routing/dispatch (softmax or sigmoid top-k, optional renormalization, logit
-// softcap, e_score_correction_bias, group-limited top-k with per-group max or
-// top-2 sum, routed scaling factor,
-// input-weighted routing, per-expert scaling, and ungated/sigmoid-gated shared
-// experts or parallel dense+MoE branches on gemma4), per-layer embeddings (PLE)
-// and layer_scalar (gemma4), position-dependent query scaling (ministral3,
-// llama4 NoPE temperature tuning), Granite scalar multipliers, and Cohere
-// logit_scale.
+// full-attention layers), 4-norm sandwich (glm_ocr, gemma2, gemma3, gemma4), and
+// parallel attn+MLP (cohere, cohere2) norm placement, attention and final logit
+// softcapping (gemma2, gemma4), query_pre_attn_scalar scaling (gemma2, gemma3),
+// per-head sigmoid (spark2_5), per-element fused-Q sigmoid (qwen3_next, qwen3_5,
+// qwen3_5_moe), and per-head/per-element softplus (laguna) attention output
+// gating, exact-erf GeGLU (spark2_5), tanh-approximate GeGLU (gemma, gemma2,
+// gemma3, gemma4), and non-gated tanh-GELU MLP (gpt2), sparse MoE FFN with
+// shared routing/dispatch (softmax or sigmoid top-k, optional renormalization,
+// logit softcap, e_score_correction_bias, group-limited top-k with per-group max
+// or top-2 sum, routed scaling factor, input-weighted routing, per-expert
+// scaling, and ungated/sigmoid-gated shared experts or parallel dense+MoE
+// branches on gemma4), per-layer embeddings (PLE) and layer_scalar (gemma4),
+// position-dependent query scaling (ministral3, llama4 NoPE temperature tuning),
+// Granite scalar multipliers, and Cohere logit_scale.
 package forward
 
 import (

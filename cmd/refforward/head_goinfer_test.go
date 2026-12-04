@@ -34,8 +34,8 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 			t.Fatalf("read %s: %v", goldenPath, err)
 		}
 
-		computed := map[string]bool{"logits": true, "probs": true}
-		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "items", computed, nil)
+		computed := map[string]bool{"n_tokens": true, "logits": true, "probs": true}
+		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "items", computed, nil, nil)
 
 		dir := t.TempDir()
 		inPath := filepath.Join(dir, "inputs.json")
@@ -50,6 +50,7 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 			"-backbone", filepath.Join("..", "..", "testdata", "qwen3_5-tiny-normw"),
 			"-inputs", inPath,
 			"-out", outPath,
+			"-emit", "n_tokens=n_tokens,logits=logits,probs=probs",
 		}
 		if err := runHead(args, &stderr); err != nil {
 			t.Fatalf("runHead(clef_e2e_tiny): %v\n%s", err, stderr.String())
@@ -59,7 +60,7 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", outPath, err)
 		}
-		res, err := compareHeadGoldenObjects(gotRaw, wantRaw, "items", computed, 1e-5, 0.99999)
+		res, err := compareHeadGoldenObjects(gotRaw, wantRaw, "items", computed, nil, nil, 1e-5, 0.99999)
 		for _, line := range res.logs {
 			t.Logf("clef_e2e_tiny: %s", line)
 		}
@@ -76,7 +77,7 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 		}
 
 		computed := map[string]bool{"logits": true, "T": true, "p": true}
-		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "cases", computed, nil)
+		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "cases", computed, nil, nil)
 
 		dir := t.TempDir()
 		inPath := filepath.Join(dir, "inputs.json")
@@ -100,7 +101,7 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", outPath, err)
 		}
-		res, err := compareHeadGoldenObjects(gotRaw, wantRaw, "cases", computed, 1e-5, 0.99999)
+		res, err := compareHeadGoldenObjects(gotRaw, wantRaw, "cases", computed, nil, nil, 1e-5, 0.99999)
 		for _, line := range res.logs {
 			t.Logf("jev_head_tiny: %s", line)
 		}
@@ -132,12 +133,24 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 		}
 
 		computed := map[string]bool{"tensors": true}
+		var omitItemKeys map[string]bool
+		omitTensorKeys := map[string]bool{"fused_context": true}
+		refInKeys := []string{"fused_context"}
 		if hasTarget {
 			computed["drafted_ids"] = true
 			computed["draft_logits_topk"] = true
 			computed["draft_logits_pos0_first64"] = true
+		} else {
+			omitTensorKeys["block_in"] = true
+			refInKeys = append(refInKeys, "block_in")
+			omitItemKeys = map[string]bool{
+				"drafted_ids":               true,
+				"drafted_text":              true,
+				"draft_logits_topk":         true,
+				"draft_logits_pos0_first64": true,
+			}
 		}
-		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "traces", computed, func(item orderedObject) orderedObject {
+		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "traces", computed, omitItemKeys, func(item orderedObject) orderedObject {
 			if hasTarget {
 				if raw, ok := item.get("drafted_ids"); ok {
 					return orderedObject{{Key: "expect_drafted_ids", Raw: raw}}
@@ -154,7 +167,7 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 		if err := os.WriteFile(inPath, inBytes, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		copyRefInputTensors(t, refPath, refInPath, []string{"raw", "chat"}, []string{"fused_context", "block_in"})
+		copyRefInputTensors(t, refPath, refInPath, []string{"raw", "chat"}, refInKeys)
 
 		args := []string{
 			"-ckpt", draftDir,
@@ -177,14 +190,14 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := compareHeadGoldenObjects(gotRaw, wantRaw, "traces", computed, 1e-5, 0.99999)
+		res, err := compareHeadGoldenObjects(gotRaw, wantRaw, "traces", computed, omitItemKeys, omitTensorKeys, 1e-5, 0.99999)
 		for _, line := range res.logs {
 			t.Logf("dflash_qwen3_4b: %s", line)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := compareSafetensorsFiles(refOutPath, refPath, 1e-5, 0.99999); err != nil {
+		if err := compareSafetensorsFiles(refOutPath, refPath, omitTensorKeys, 1e-5, 0.99999); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -213,7 +226,8 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 			"markov_topk":              true,
 			"base_logits_pos0_first64": true,
 		}
-		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "traces", computed, func(item orderedObject) orderedObject {
+		omitTensorKeys := map[string]bool{"fused_context": true}
+		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "traces", computed, nil, func(item orderedObject) orderedObject {
 			if raw, ok := item.get("drafted_ids"); ok {
 				return orderedObject{{Key: "expect_drafted_ids", Raw: raw}}
 			}
@@ -246,14 +260,14 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := compareHeadGoldenObjects(gotRaw, wantRaw, "traces", computed, 1e-5, 0.99999)
+		res, err := compareHeadGoldenObjects(gotRaw, wantRaw, "traces", computed, nil, omitTensorKeys, 1e-5, 0.99999)
 		for _, line := range res.logs {
 			t.Logf("dspark_qwen3_4b: %s", line)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := compareSafetensorsFiles(refOutPath, refPath, 1e-5, 0.99999); err != nil {
+		if err := compareSafetensorsFiles(refOutPath, refPath, omitTensorKeys, 1e-5, 0.99999); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -310,14 +324,15 @@ func TestHeadAgainstGoinferGoldens(t *testing.T) {
 	})
 }
 
-// deriveHeadInputsFromGoldenObject strips computed keys from every element of
-// itemsField and records top-level and per-item key_order so refforward head
-// can reproduce the golden's exact key order and passthrough fields.
+// deriveHeadInputsFromGoldenObject strips computed and omitted keys from every
+// element of itemsField and records top-level and per-item key_order so
+// refforward head can reproduce the golden's exact key order and passthrough fields.
 func deriveHeadInputsFromGoldenObject(
 	t *testing.T,
 	goldenRaw []byte,
 	itemsField string,
 	computed map[string]bool,
+	omitItemKeys map[string]bool,
 	extraItemFields func(item orderedObject) orderedObject,
 ) []byte {
 	t.Helper()
@@ -342,9 +357,13 @@ func deriveHeadInputsFromGoldenObject(
 
 	inItems := make([]orderedObject, 0, len(rawItems))
 	for _, item := range rawItems {
-		itemKeys := item.keys()
+		itemKeys := make([]string, 0, len(item))
 		inItem := make(orderedObject, 0, len(item)+2)
 		for _, f := range item {
+			if omitItemKeys[f.Key] {
+				continue
+			}
+			itemKeys = append(itemKeys, f.Key)
 			if computed[f.Key] {
 				continue
 			}
@@ -461,6 +480,8 @@ func compareHeadGoldenObjects(
 	gotRaw, wantRaw []byte,
 	itemsField string,
 	computed map[string]bool,
+	omitItemKeys map[string]bool,
+	omitTensorKeys map[string]bool,
 	maxDiff, minCos float64,
 ) (headCompareResult, error) {
 	var gotTop, wantTop orderedObject
@@ -490,7 +511,7 @@ func compareHeadGoldenObjects(
 			return headCompareResult{}, err
 		}
 	}
-	return compareHeadItemSlices(gotItems, wantItems, computed, maxDiff, minCos)
+	return compareHeadItemSlices(gotItems, wantItems, computed, omitItemKeys, omitTensorKeys, maxDiff, minCos)
 }
 
 func compareHeadGoldenArrays(
@@ -505,12 +526,14 @@ func compareHeadGoldenArrays(
 	if err := json.Unmarshal(wantRaw, &wantItems); err != nil {
 		return headCompareResult{}, fmt.Errorf("parse want array: %w", err)
 	}
-	return compareHeadItemSlices(gotItems, wantItems, computed, maxDiff, minCos)
+	return compareHeadItemSlices(gotItems, wantItems, computed, nil, nil, maxDiff, minCos)
 }
 
 func compareHeadItemSlices(
 	gotItems, wantItems []orderedObject,
 	computed map[string]bool,
+	omitItemKeys map[string]bool,
+	omitTensorKeys map[string]bool,
 	maxDiff, minCos float64,
 ) (headCompareResult, error) {
 	if len(gotItems) != len(wantItems) {
@@ -518,7 +541,13 @@ func compareHeadItemSlices(
 	}
 	res := headCompareResult{worstCos: 1.0}
 	for idx := range wantItems {
-		gItem, wItem := gotItems[idx], wantItems[idx]
+		gItem := gotItems[idx]
+		wItem := make(orderedObject, 0, len(wantItems[idx]))
+		for _, f := range wantItems[idx] {
+			if !omitItemKeys[f.Key] {
+				wItem = append(wItem, f)
+			}
+		}
 		if !slices.Equal(gItem.keys(), wItem.keys()) {
 			return res, fmt.Errorf("item %d key order mismatch:\n got %v\nwant %v", idx, gItem.keys(), wItem.keys())
 		}
@@ -531,7 +560,7 @@ func compareHeadItemSlices(
 				}
 				continue
 			}
-			if err := compareComputedHeadField(label, k, gItem[fi].Raw, wItem[fi].Raw, maxDiff, minCos, &res); err != nil {
+			if err := compareComputedHeadField(label, k, gItem[fi].Raw, wItem[fi].Raw, omitTensorKeys, maxDiff, minCos, &res); err != nil {
 				return res, err
 			}
 		}
@@ -542,10 +571,25 @@ func compareHeadItemSlices(
 func compareComputedHeadField(
 	label, key string,
 	gotRaw, wantRaw json.RawMessage,
+	omitTensorKeys map[string]bool,
 	maxDiff, minCos float64,
 	res *headCompareResult,
 ) error {
 	switch key {
+	case "n_tokens":
+		var g, w int
+		if err := json.Unmarshal(gotRaw, &g); err != nil {
+			return fmt.Errorf("%s got: %w", label, err)
+		}
+		if err := json.Unmarshal(wantRaw, &w); err != nil {
+			return fmt.Errorf("%s want: %w", label, err)
+		}
+		if g != w {
+			return fmt.Errorf("%s = %d, want %d", label, g, w)
+		}
+		res.logs = append(res.logs, fmt.Sprintf("%s: exact match (%d)", label, g))
+		return nil
+
 	case "T":
 		var g, w float64
 		if err := json.Unmarshal(gotRaw, &g); err != nil {
@@ -602,12 +646,18 @@ func compareComputedHeadField(
 		return checkHeadFloatSlice(label, flatG, flatW, maxDiff, minCos, res)
 
 	case "tensors":
-		var gObj, wObj orderedObject
+		var gObj, wObjRaw orderedObject
 		if err := json.Unmarshal(gotRaw, &gObj); err != nil {
 			return fmt.Errorf("%s got: %w", label, err)
 		}
-		if err := json.Unmarshal(wantRaw, &wObj); err != nil {
+		if err := json.Unmarshal(wantRaw, &wObjRaw); err != nil {
 			return fmt.Errorf("%s want: %w", label, err)
+		}
+		wObj := make(orderedObject, 0, len(wObjRaw))
+		for _, f := range wObjRaw {
+			if !omitTensorKeys[f.Key] {
+				wObj = append(wObj, f)
+			}
 		}
 		if !slices.Equal(gObj.keys(), wObj.keys()) {
 			return fmt.Errorf("%s key order mismatch:\n got %v\nwant %v", label, gObj.keys(), wObj.keys())
@@ -733,7 +783,7 @@ func truncateForLog(b []byte) string {
 	return s
 }
 
-func compareSafetensorsFiles(gotPath, wantPath string, maxDiff, minCos float64) error {
+func compareSafetensorsFiles(gotPath, wantPath string, omitSuffixes map[string]bool, maxDiff, minCos float64) error {
 	gStore, err := safetensors.OpenFile(gotPath)
 	if err != nil {
 		return fmt.Errorf("open got safetensors %s: %w", gotPath, err)
@@ -746,7 +796,13 @@ func compareSafetensorsFiles(gotPath, wantPath string, maxDiff, minCos float64) 
 	defer wStore.Close()
 
 	gNames := gStore.Names()
-	wNames := wStore.Names()
+	var wNames []string
+	for _, name := range wStore.Names() {
+		if _, suf, ok := strings.Cut(name, "/"); ok && omitSuffixes[suf] {
+			continue
+		}
+		wNames = append(wNames, name)
+	}
 	if !slices.Equal(gNames, wNames) {
 		return fmt.Errorf("safetensors names mismatch:\n got %v\nwant %v", gNames, wNames)
 	}

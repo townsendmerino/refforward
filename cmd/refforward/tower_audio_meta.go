@@ -121,16 +121,38 @@ func validateWhisperMeta(meta orderedObject, cfg audio.WhisperConfig) error {
 	return nil
 }
 
-func validateWhisperEncoderCaseMeta(caseName string, cObj orderedObject, cfg audio.WhisperConfig) error {
+func validateWhisperEncoderCaseMeta(caseName string, cObj orderedObject, frames, dModel int) error {
 	for _, f := range cObj {
 		switch f.Key {
 		case "frames":
-			if err := checkNestedMetaInt("cases."+caseName, f, cfg.MaxSourcePositions); err != nil {
+			if err := checkNestedMetaInt("cases."+caseName, f, frames); err != nil {
 				return err
 			}
 		case "d_model":
-			if err := checkNestedMetaInt("cases."+caseName, f, cfg.DModel); err != nil {
+			if err := checkNestedMetaInt("cases."+caseName, f, dModel); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateWhisperDecoderCaseMeta(caseName string, cObj orderedObject, encFrames, dModel, nTokens int, hasLogits bool) error {
+	for _, f := range cObj {
+		switch f.Key {
+		case "frames":
+			if err := checkNestedMetaInt("cases."+caseName, f, encFrames); err != nil {
+				return err
+			}
+		case "d_model":
+			if err := checkNestedMetaInt("cases."+caseName, f, dModel); err != nil {
+				return err
+			}
+		case "n_tokens":
+			if hasLogits {
+				if err := checkNestedMetaInt("cases."+caseName, f, nTokens); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -211,11 +233,15 @@ func validateVoxtralMeta(meta orderedObject, cfg audio.VoxtralConfig, audioToken
 	return nil
 }
 
-func validateVoxtralCaseMeta(caseName string, cObj orderedObject, nWindows, audioTokens int) error {
+func validateVoxtralCaseMeta(caseName string, cObj orderedObject, nWindows, encFrames, audioTokens int) error {
 	for _, f := range cObj {
 		switch f.Key {
 		case "windows":
 			if err := checkNestedMetaInt("cases."+caseName, f, nWindows); err != nil {
+				return err
+			}
+		case "frames":
+			if err := checkNestedMetaInt("cases."+caseName, f, encFrames); err != nil {
 				return err
 			}
 		case "audio_tokens":

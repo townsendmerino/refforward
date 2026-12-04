@@ -95,7 +95,7 @@ func ParseGemma4VisionConfig(raw []byte) (Gemma4VisionConfig, error) {
 	inter := optInt(src.IntermediateSize, 3072)
 	nLayers := optInt(src.NumHiddenLayers, 16)
 	nHeads := optInt(src.NumAttentionHeads, 12)
-	nKVHeads := optInt(src.NumKeyValueHeads, nHeads)
+	nKVHeads := optInt(src.NumKeyValueHeads, 12)
 	headDim := optInt(src.HeadDim, 64)
 	patchSize := optInt(src.PatchSize, 16)
 	poolK := optInt(src.PoolingKernelSize, 3)

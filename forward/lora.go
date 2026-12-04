@@ -61,15 +61,23 @@ func (m *Model) LMHeadRow(tokenID int) ([]float64, error) {
 	return row, nil
 }
 
+type loraBinding struct {
+	dst  *weightMatrix
+	term *loraTerm
+}
+
 // ApplyLoRA attaches unmerged PEFT LoRA residuals to the matching linear
 // projections of m. The caller must keep the safetensors backing views alive
-// for the lifetime of m. Every module must match a supported projection and
-// pass shape checks; an error leaves no partial silent mismatch.
+// for the lifetime of m. Every module must match an active projection on its
+// layer and pass shape checks; ApplyLoRA is atomic so any error leaves m
+// unchanged.
 func (m *Model) ApplyLoRA(modules []LoRAModule) error {
 	if m.closed {
 		return fmt.Errorf("model is closed")
 	}
 	seen := make(map[string]bool, len(modules))
+	seenDst := make(map[*weightMatrix]bool, len(modules))
+	bindings := make([]loraBinding, 0, len(modules))
 	for _, mod := range modules {
 		if len(mod.A.Shape) != 2 || len(mod.B.Shape) != 2 {
 			return fmt.Errorf("lora %q: non-2D shapes A=%v B=%v", mod.Name, mod.A.Shape, mod.B.Shape)
@@ -85,9 +93,20 @@ func (m *Model) ApplyLoRA(modules []LoRAModule) error {
 			return fmt.Errorf("duplicate lora module %q", mod.Name)
 		}
 		seen[rel] = true
-		if err := m.attachLayerLoRA(rel, mod); err != nil {
+		planned, err := m.planLayerLoRA(rel, mod)
+		if err != nil {
 			return err
 		}
+		for _, b := range planned {
+			if seenDst[b.dst] {
+				return fmt.Errorf("lora %q: target projection already targeted in this batch", mod.Name)
+			}
+			seenDst[b.dst] = true
+		}
+		bindings = append(bindings, planned...)
+	}
+	for _, b := range bindings {
+		b.dst.lora = b.term
 	}
 	return nil
 }
@@ -107,15 +126,15 @@ func (m *Model) stripLoRAPrefix(name string) (string, error) {
 	return s, nil
 }
 
-func (m *Model) attachLayerLoRA(rel string, mod LoRAModule) error {
+func (m *Model) planLayerLoRA(rel string, mod LoRAModule) ([]loraBinding, error) {
 	rest := strings.TrimPrefix(rel, "layers.")
 	idxStr, proj, ok := strings.Cut(rest, ".")
 	if !ok {
-		return fmt.Errorf("lora module %q: missing projection name", mod.Name)
+		return nil, fmt.Errorf("lora module %q: missing projection name", mod.Name)
 	}
 	layerIdx, err := strconv.Atoi(idxStr)
 	if err != nil || layerIdx < 0 || layerIdx >= len(m.layers) {
-		return fmt.Errorf("lora module %q: layer index %q out of range [0, %d)", mod.Name, idxStr, len(m.layers))
+		return nil, fmt.Errorf("lora module %q: layer index %q out of range [0, %d)", mod.Name, idxStr, len(m.layers))
 	}
 	l := &m.layers[layerIdx]
 	hSize := m.cfg.HiddenSize
@@ -123,115 +142,151 @@ func (m *Model) attachLayerLoRA(rel string, mod LoRAModule) error {
 	inDim := mod.A.Shape[1]
 	outDim := mod.B.Shape[0]
 
-	attach := func(dst *weightMatrix, wantOut, wantIn int, b weightMatrix) error {
+	planOne := func(dst *weightMatrix, wantOut, wantIn int, b weightMatrix) ([]loraBinding, error) {
+		if len(dst.view.Shape) == 0 {
+			return nil, fmt.Errorf("lora %q: layer %d does not use projection %q", mod.Name, layerIdx, proj)
+		}
 		if inDim != wantIn || outDim != wantOut {
-			return fmt.Errorf("lora %q: shape [%d,%d] != expected [%d,%d]", mod.Name, outDim, inDim, wantOut, wantIn)
+			return nil, fmt.Errorf("lora %q: shape [%d,%d] != expected [%d,%d]", mod.Name, outDim, inDim, wantOut, wantIn)
 		}
 		if dst.lora != nil {
-			return fmt.Errorf("lora %q: target projection already has a LoRA attached", mod.Name)
+			return nil, fmt.Errorf("lora %q: target projection already has a LoRA attached", mod.Name)
 		}
-		dst.lora = &loraTerm{a: mod.A, b: b, rank: rank, scale: mod.Scale}
-		return nil
+		return []loraBinding{{dst: dst, term: &loraTerm{a: mod.A, b: b, rank: rank, scale: mod.Scale}}}, nil
 	}
+
+	hasStandardAttn := l.deltaNet == nil && l.kda == nil && l.mamba2 == nil && l.shortConv == nil && l.mla == nil && !l.isMLPOnly
+	hasDenseMLP := l.moe == nil || l.gemma4MoE != nil
 
 	switch proj {
 	case "self_attn.q_proj":
+		if !hasStandardAttn {
+			return nil, fmt.Errorf("lora %q: layer %d does not use standard self_attn", mod.Name, layerIdx)
+		}
 		qDim := l.numHeads * l.headDim
 		if m.cfg.AttnGateFusedInQ {
+			if len(l.qWeight.view.Shape) == 0 || len(l.attnGateWeight.view.Shape) == 0 {
+				return nil, fmt.Errorf("lora %q: layer %d does not use projection %q", mod.Name, layerIdx, proj)
+			}
 			if inDim != hSize || outDim != 2*qDim {
-				return fmt.Errorf("lora %q: shape [%d,%d] != expected [%d,%d]", mod.Name, outDim, inDim, 2*qDim, hSize)
+				return nil, fmt.Errorf("lora %q: shape [%d,%d] != expected [%d,%d]", mod.Name, outDim, inDim, 2*qDim, hSize)
 			}
 			if l.qWeight.lora != nil || l.attnGateWeight.lora != nil {
-				return fmt.Errorf("lora %q: target q_proj already has a LoRA attached", mod.Name)
+				return nil, fmt.Errorf("lora %q: target q_proj already has a LoRA attached", mod.Name)
 			}
-			l.qWeight.lora = &loraTerm{
-				a: mod.A, b: groupedMatrix(mod.B, l.headDim, 2*l.headDim, 0), rank: rank, scale: mod.Scale,
-			}
-			l.attnGateWeight.lora = &loraTerm{
-				a: mod.A, b: groupedMatrix(mod.B, l.headDim, 2*l.headDim, l.headDim), rank: rank, scale: mod.Scale,
-			}
-			return nil
+			return []loraBinding{
+				{
+					dst:  &l.qWeight,
+					term: &loraTerm{a: mod.A, b: groupedMatrix(mod.B, l.headDim, 2*l.headDim, 0), rank: rank, scale: mod.Scale},
+				},
+				{
+					dst:  &l.attnGateWeight,
+					term: &loraTerm{a: mod.A, b: groupedMatrix(mod.B, l.headDim, 2*l.headDim, l.headDim), rank: rank, scale: mod.Scale},
+				},
+			}, nil
 		}
-		return attach(&l.qWeight, qDim, hSize, contigMatrix(mod.B))
+		return planOne(&l.qWeight, qDim, hSize, contigMatrix(mod.B))
 
 	case "self_attn.k_proj":
-		return attach(&l.kWeight, l.numKVHeads*l.headDim, hSize, contigMatrix(mod.B))
+		if !hasStandardAttn {
+			return nil, fmt.Errorf("lora %q: layer %d does not use standard self_attn", mod.Name, layerIdx)
+		}
+		return planOne(&l.kWeight, l.numKVHeads*l.headDim, hSize, contigMatrix(mod.B))
 
 	case "self_attn.v_proj":
-		return attach(&l.vWeight, l.numKVHeads*l.headDim, hSize, contigMatrix(mod.B))
+		if !hasStandardAttn {
+			return nil, fmt.Errorf("lora %q: layer %d does not use standard self_attn", mod.Name, layerIdx)
+		}
+		return planOne(&l.vWeight, l.numKVHeads*l.headDim, hSize, contigMatrix(mod.B))
 
 	case "self_attn.o_proj":
-		return attach(&l.oWeight, hSize, l.numHeads*l.headDim, contigMatrix(mod.B))
+		if !hasStandardAttn {
+			return nil, fmt.Errorf("lora %q: layer %d does not use standard self_attn", mod.Name, layerIdx)
+		}
+		return planOne(&l.oWeight, hSize, l.numHeads*l.headDim, contigMatrix(mod.B))
 
 	case "mlp.gate_proj":
-		return attach(&l.gateWeight, l.intermediateSize, hSize, contigMatrix(mod.B))
+		if !hasDenseMLP {
+			return nil, fmt.Errorf("lora %q: layer %d does not use dense MLP", mod.Name, layerIdx)
+		}
+		return planOne(&l.gateWeight, l.intermediateSize, hSize, contigMatrix(mod.B))
 
 	case "mlp.up_proj":
-		return attach(&l.upWeight, l.intermediateSize, hSize, contigMatrix(mod.B))
+		if !hasDenseMLP {
+			return nil, fmt.Errorf("lora %q: layer %d does not use dense MLP", mod.Name, layerIdx)
+		}
+		return planOne(&l.upWeight, l.intermediateSize, hSize, contigMatrix(mod.B))
 
 	case "mlp.down_proj":
-		return attach(&l.downWeight, hSize, l.intermediateSize, contigMatrix(mod.B))
+		if !hasDenseMLP {
+			return nil, fmt.Errorf("lora %q: layer %d does not use dense MLP", mod.Name, layerIdx)
+		}
+		return planOne(&l.downWeight, hSize, l.intermediateSize, contigMatrix(mod.B))
 
 	case "linear_attn.in_proj_qkv":
 		if l.deltaNet == nil {
-			return fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
+			return nil, fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
 		}
 		dn := l.deltaNet
+		if len(dn.qProj.view.Shape) == 0 || len(dn.kProj.view.Shape) == 0 || len(dn.vProj.view.Shape) == 0 {
+			return nil, fmt.Errorf("lora %q: layer %d does not use projection %q", mod.Name, layerIdx, proj)
+		}
 		keyDim := dn.numKHeads * dn.headKDim
 		valDim := dn.numVHeads * dn.headVDim
 		convDim := 2*keyDim + valDim
 		if inDim != hSize || outDim != convDim {
-			return fmt.Errorf("lora %q: shape [%d,%d] != expected [%d,%d]", mod.Name, outDim, inDim, convDim, hSize)
+			return nil, fmt.Errorf("lora %q: shape [%d,%d] != expected [%d,%d]", mod.Name, outDim, inDim, convDim, hSize)
 		}
 		if dn.qProj.lora != nil || dn.kProj.lora != nil || dn.vProj.lora != nil {
-			return fmt.Errorf("lora %q: target in_proj_qkv already has a LoRA attached", mod.Name)
+			return nil, fmt.Errorf("lora %q: target in_proj_qkv already has a LoRA attached", mod.Name)
 		}
 		qB, err := mod.B.SliceRows(0, keyDim)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		kB, err := mod.B.SliceRows(keyDim, 2*keyDim)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		vB, err := mod.B.SliceRows(2*keyDim, convDim)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		dn.qProj.lora = &loraTerm{a: mod.A, b: contigMatrix(qB), rank: rank, scale: mod.Scale}
-		dn.kProj.lora = &loraTerm{a: mod.A, b: contigMatrix(kB), rank: rank, scale: mod.Scale}
-		dn.vProj.lora = &loraTerm{a: mod.A, b: contigMatrix(vB), rank: rank, scale: mod.Scale}
-		return nil
+		return []loraBinding{
+			{dst: &dn.qProj, term: &loraTerm{a: mod.A, b: contigMatrix(qB), rank: rank, scale: mod.Scale}},
+			{dst: &dn.kProj, term: &loraTerm{a: mod.A, b: contigMatrix(kB), rank: rank, scale: mod.Scale}},
+			{dst: &dn.vProj, term: &loraTerm{a: mod.A, b: contigMatrix(vB), rank: rank, scale: mod.Scale}},
+		}, nil
 
 	case "linear_attn.in_proj_z":
 		if l.deltaNet == nil {
-			return fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
+			return nil, fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
 		}
 		dn := l.deltaNet
-		return attach(&dn.zProj, dn.numVHeads*dn.headVDim, hSize, contigMatrix(mod.B))
+		return planOne(&dn.zProj, dn.numVHeads*dn.headVDim, hSize, contigMatrix(mod.B))
 
 	case "linear_attn.in_proj_b":
 		if l.deltaNet == nil {
-			return fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
+			return nil, fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
 		}
 		dn := l.deltaNet
-		return attach(&dn.bProj, dn.numVHeads, hSize, contigMatrix(mod.B))
+		return planOne(&dn.bProj, dn.numVHeads, hSize, contigMatrix(mod.B))
 
 	case "linear_attn.in_proj_a":
 		if l.deltaNet == nil {
-			return fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
+			return nil, fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
 		}
 		dn := l.deltaNet
-		return attach(&dn.aProj, dn.numVHeads, hSize, contigMatrix(mod.B))
+		return planOne(&dn.aProj, dn.numVHeads, hSize, contigMatrix(mod.B))
 
 	case "linear_attn.out_proj":
 		if l.deltaNet == nil {
-			return fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
+			return nil, fmt.Errorf("lora %q: layer %d is not a DeltaNet layer", mod.Name, layerIdx)
 		}
 		dn := l.deltaNet
-		return attach(&dn.outProj, hSize, dn.numVHeads*dn.headVDim, contigMatrix(mod.B))
+		return planOne(&dn.outProj, hSize, dn.numVHeads*dn.headVDim, contigMatrix(mod.B))
 
 	default:
-		return fmt.Errorf("lora module %q: unsupported target projection %q", mod.Name, proj)
+		return nil, fmt.Errorf("lora module %q: unsupported target projection %q", mod.Name, proj)
 	}
 }

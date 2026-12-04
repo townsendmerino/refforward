@@ -38,28 +38,38 @@ type BlockDraftConfig struct {
 	HasQKNorm        bool
 }
 
+type rawBlockDraftRoPE struct {
+	RoPEType            string   `json:"rope_type"`
+	Type                string   `json:"type"`
+	RoPETheta           *float64 `json:"rope_theta"`
+	Factor              *float64 `json:"factor"`
+	PartialRotaryFactor *float64 `json:"partial_rotary_factor"`
+}
+
 type rawBlockDraftConfig struct {
-	ModelType        string   `json:"model_type"`
-	Architectures    []string `json:"architectures"`
-	HiddenSize       int      `json:"hidden_size"`
-	IntermediateSize int      `json:"intermediate_size"`
-	NumHiddenLayers  int      `json:"num_hidden_layers"`
-	NumAttnHeads     int      `json:"num_attention_heads"`
-	NumKVHeads       int      `json:"num_key_value_heads"`
-	HeadDim          int      `json:"head_dim"`
-	VocabSize        int      `json:"vocab_size"`
-	RMSNormEps       *float64 `json:"rms_norm_eps"`
-	HiddenAct        string   `json:"hidden_act"`
-	AttentionBias    bool     `json:"attention_bias"`
-	RoPETheta        *float64 `json:"rope_theta"`
-	RoPEParameters   *struct {
-		RoPEType  string   `json:"rope_type"`
-		RoPETheta *float64 `json:"rope_theta"`
-	} `json:"rope_parameters"`
-	BlockSize            int   `json:"block_size"`
-	MaskTokenID          *int  `json:"mask_token_id"`
-	TargetLayerIDs       []int `json:"target_layer_ids"`
-	AuxHiddenStateLayers []int `json:"aux_hidden_state_layer_ids"`
+	ModelType            string             `json:"model_type"`
+	Architectures        []string           `json:"architectures"`
+	HiddenSize           int                `json:"hidden_size"`
+	IntermediateSize     int                `json:"intermediate_size"`
+	NumHiddenLayers      int                `json:"num_hidden_layers"`
+	NumAttnHeads         int                `json:"num_attention_heads"`
+	NumKVHeads           int                `json:"num_key_value_heads"`
+	HeadDim              int                `json:"head_dim"`
+	VocabSize            int                `json:"vocab_size"`
+	RMSNormEps           *float64           `json:"rms_norm_eps"`
+	HiddenAct            string             `json:"hidden_act"`
+	AttentionBias        bool               `json:"attention_bias"`
+	RoPETheta            *float64           `json:"rope_theta"`
+	RoPEParameters       *rawBlockDraftRoPE `json:"rope_parameters"`
+	RoPEScaling          *rawBlockDraftRoPE `json:"rope_scaling"`
+	PartialRotaryFactor  *float64           `json:"partial_rotary_factor"`
+	LayerTypes           []string           `json:"layer_types"`
+	SlidingWindow        *int               `json:"sliding_window"`
+	UseSlidingWindow     *bool              `json:"use_sliding_window"`
+	BlockSize            int                `json:"block_size"`
+	MaskTokenID          *int               `json:"mask_token_id"`
+	TargetLayerIDs       []int              `json:"target_layer_ids"`
+	AuxHiddenStateLayers []int              `json:"aux_hidden_state_layer_ids"`
 	DFlashConfig         *struct {
 		BlockSize            int   `json:"block_size"`
 		MaskTokenID          *int  `json:"mask_token_id"`
@@ -125,19 +135,69 @@ func resolveBlockDraftConfig(raw *rawBlockDraftConfig) (BlockDraftConfig, error)
 		return BlockDraftConfig{}, fmt.Errorf("rms_norm_eps must be positive and finite, got %g", eps)
 	}
 
-	// RoPE theta may appear top-level or nested under rope_parameters.
+	if raw.PartialRotaryFactor != nil && *raw.PartialRotaryFactor != 1.0 {
+		return BlockDraftConfig{}, fmt.Errorf("partial_rotary_factor=%g is not implemented for block drafters", *raw.PartialRotaryFactor)
+	}
+	if len(raw.LayerTypes) > 0 {
+		if len(raw.LayerTypes) != raw.NumHiddenLayers {
+			return BlockDraftConfig{}, fmt.Errorf("layer_types length (%d) != num_hidden_layers (%d)", len(raw.LayerTypes), raw.NumHiddenLayers)
+		}
+		for i, lt := range raw.LayerTypes {
+			if lt != "full_attention" {
+				return BlockDraftConfig{}, fmt.Errorf("layer_types[%d]=%q is not implemented for block drafters (only full_attention)", i, lt)
+			}
+		}
+	}
+	if raw.UseSlidingWindow != nil && *raw.UseSlidingWindow {
+		return BlockDraftConfig{}, fmt.Errorf("use_sliding_window=true is not implemented for block drafters")
+	}
+	if raw.SlidingWindow != nil {
+		if *raw.SlidingWindow <= 0 {
+			return BlockDraftConfig{}, fmt.Errorf("sliding_window must be positive, got %d", *raw.SlidingWindow)
+		}
+		if raw.UseSlidingWindow == nil || *raw.UseSlidingWindow {
+			return BlockDraftConfig{}, fmt.Errorf("sliding_window=%d is not implemented for block drafters", *raw.SlidingWindow)
+		}
+	}
+
+	// RoPE theta may appear top-level, under rope_parameters, or under legacy rope_scaling.
 	var theta float64
-	if raw.RoPEParameters != nil {
-		if raw.RoPEParameters.RoPEType != "" && raw.RoPEParameters.RoPEType != "default" {
-			return BlockDraftConfig{}, fmt.Errorf("rope_type %q is not implemented for block drafters (want default)", raw.RoPEParameters.RoPEType)
+	checkRoPE := func(field string, rc *rawBlockDraftRoPE) error {
+		if rc == nil {
+			return nil
 		}
-		if raw.RoPEParameters.RoPETheta != nil {
-			theta = *raw.RoPEParameters.RoPETheta
+		rt := rc.RoPEType
+		if rt == "" {
+			rt = rc.Type
+		} else if rc.Type != "" && rc.Type != rt {
+			return fmt.Errorf("%s: conflicting rope_type %q and type %q", field, rt, rc.Type)
 		}
+		if rt != "" && rt != "default" {
+			return fmt.Errorf("%s rope_type %q is not implemented for block drafters (want default)", field, rt)
+		}
+		if rc.Factor != nil && *rc.Factor != 1.0 {
+			return fmt.Errorf("%s factor=%g is not implemented for block drafters", field, *rc.Factor)
+		}
+		if rc.PartialRotaryFactor != nil && *rc.PartialRotaryFactor != 1.0 {
+			return fmt.Errorf("%s partial_rotary_factor=%g is not implemented for block drafters", field, *rc.PartialRotaryFactor)
+		}
+		if rc.RoPETheta != nil {
+			if theta != 0 && theta != *rc.RoPETheta {
+				return fmt.Errorf("conflicting rope_theta (%g) and %s.rope_theta (%g)", theta, field, *rc.RoPETheta)
+			}
+			theta = *rc.RoPETheta
+		}
+		return nil
+	}
+	if err := checkRoPE("rope_parameters", raw.RoPEParameters); err != nil {
+		return BlockDraftConfig{}, err
+	}
+	if err := checkRoPE("rope_scaling", raw.RoPEScaling); err != nil {
+		return BlockDraftConfig{}, err
 	}
 	if raw.RoPETheta != nil {
 		if theta != 0 && theta != *raw.RoPETheta {
-			return BlockDraftConfig{}, fmt.Errorf("conflicting rope_theta (%g) and rope_parameters.rope_theta (%g)", *raw.RoPETheta, theta)
+			return BlockDraftConfig{}, fmt.Errorf("conflicting rope_theta (%g) and nested rope_theta (%g)", *raw.RoPETheta, theta)
 		}
 		theta = *raw.RoPETheta
 	}

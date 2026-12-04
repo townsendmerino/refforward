@@ -87,8 +87,8 @@ func TestHeadClefSelfContained(t *testing.T) {
 	}
 
 	// 1. Backbone e2e mode (also checks deterministic repeated runs).
-	computed := map[string]bool{"logits": true, "probs": true}
-	inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "items", computed, nil)
+	computed := map[string]bool{"n_tokens": true, "logits": true, "probs": true}
+	inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "items", computed, nil, nil)
 	dir := t.TempDir()
 	inPath := filepath.Join(dir, "inputs.json")
 	out1 := filepath.Join(dir, "out1.json")
@@ -97,10 +97,10 @@ func TestHeadClefSelfContained(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stderr bytes.Buffer
-	if err := runHead([]string{"-ckpt", ckpt, "-backbone", backbone, "-inputs", inPath, "-out", out1}, &stderr); err != nil {
+	if err := runHead([]string{"-ckpt", ckpt, "-backbone", backbone, "-inputs", inPath, "-out", out1, "-emit", "n_tokens=n_tokens,logits=logits,probs=probs"}, &stderr); err != nil {
 		t.Fatalf("runHead(clef e2e #1): %v\n%s", err, stderr.String())
 	}
-	if err := runHead([]string{"-ckpt", ckpt, "-backbone", backbone, "-inputs", inPath, "-out", out2}, &stderr); err != nil {
+	if err := runHead([]string{"-ckpt", ckpt, "-backbone", backbone, "-inputs", inPath, "-out", out2, "-emit", "n_tokens=n_tokens,logits=logits,probs=probs"}, &stderr); err != nil {
 		t.Fatalf("runHead(clef e2e #2): %v", err)
 	}
 	b1, err := os.ReadFile(out1)
@@ -114,7 +114,7 @@ func TestHeadClefSelfContained(t *testing.T) {
 	if !bytes.Equal(b1, b2) {
 		t.Fatal("clef e2e output is not deterministic across repeated runs")
 	}
-	if _, err := compareHeadGoldenObjects(b1, wantRaw, "items", computed, 1e-5, 0.99999); err != nil {
+	if _, err := compareHeadGoldenObjects(b1, wantRaw, "items", computed, nil, nil, 1e-5, 0.99999); err != nil {
 		t.Fatalf("clef e2e vs committed golden: %v", err)
 	}
 
@@ -289,7 +289,7 @@ func TestHeadJEVSelfContained(t *testing.T) {
 	}
 
 	computed := map[string]bool{"logits": true, "T": true, "p": true}
-	inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "cases", computed, nil)
+	inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "cases", computed, nil, nil)
 	dir := t.TempDir()
 	inPath := filepath.Join(dir, "inputs.json")
 	outPath := filepath.Join(dir, "golden.json")
@@ -306,7 +306,7 @@ func TestHeadJEVSelfContained(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := compareHeadGoldenObjects(gotRaw, wantRaw, "cases", computed, 1e-5, 0.99999); err != nil {
+	if _, err := compareHeadGoldenObjects(gotRaw, wantRaw, "cases", computed, nil, nil, 1e-5, 0.99999); err != nil {
 		t.Fatalf("jev e2e vs committed golden: %v", err)
 	}
 
@@ -320,13 +320,13 @@ func TestHeadJEVSelfContained(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := compareHeadGoldenObjects(noAdRaw, wantRaw, "cases", computed, 1e-5, 0.99999); err == nil {
+	if _, err := compareHeadGoldenObjects(noAdRaw, wantRaw, "cases", computed, nil, nil, 1e-5, 0.99999); err == nil {
 		t.Fatal("jev -no-adapter unexpectedly matched LoRA-adapted golden")
 	}
 
 	// 3. Calibration-only mode (no -backbone, logits passed through).
 	calComputed := map[string]bool{"T": true, "p": true}
-	calInBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "cases", calComputed, nil)
+	calInBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "cases", calComputed, nil, nil)
 	calInPath := filepath.Join(dir, "cal_inputs.json")
 	calOutPath := filepath.Join(dir, "cal_out.json")
 	if err := os.WriteFile(calInPath, calInBytes, 0o644); err != nil {
@@ -340,7 +340,7 @@ func TestHeadJEVSelfContained(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := compareHeadGoldenObjects(calOutRaw, wantRaw, "cases", calComputed, 1e-5, 0.99999); err != nil {
+	if _, err := compareHeadGoldenObjects(calOutRaw, wantRaw, "cases", calComputed, nil, nil, 1e-5, 0.99999); err != nil {
 		t.Fatalf("jev cal-only mismatch: %v", err)
 	}
 
@@ -393,7 +393,7 @@ func TestHeadJEVSelfContained(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := compareHeadGoldenObjects(refOutRaw, wantRaw, "cases", computed, 1e-5, 0.99999); err != nil {
+	if _, err := compareHeadGoldenObjects(refOutRaw, wantRaw, "cases", computed, nil, nil, 1e-5, 0.99999); err != nil {
 		t.Fatalf("jev -ref-in mismatch: %v", err)
 	}
 }
@@ -812,16 +812,23 @@ func TestHeadDSparkSynthetic(t *testing.T) {
 	}
 	var got struct {
 		Traces []struct {
-			DraftedIDs            []int          `json:"drafted_ids"`
-			ConfidenceLogits      []float64      `json:"confidence_logits"`
-			MarkovTopK            [][][2]float64 `json:"markov_topk"`
-			BaseLogitsPos0First64 []float64      `json:"base_logits_pos0_first64"`
+			Tensors               map[string]headTensorStats `json:"tensors"`
+			DraftedIDs            []int                      `json:"drafted_ids"`
+			ConfidenceLogits      []float64                  `json:"confidence_logits"`
+			MarkovTopK            [][][2]float64             `json:"markov_topk"`
+			BaseLogitsPos0First64 []float64                  `json:"base_logits_pos0_first64"`
 		} `json:"traces"`
 	}
 	if err := json.Unmarshal(gotRaw, &got); err != nil {
 		t.Fatal(err)
 	}
 	tr := got.Traces[0]
+	if _, has := tr.Tensors["fused_context"]; has {
+		t.Fatal("passthrough fused_context must not be emitted in dspark tensors")
+	}
+	if _, has := tr.Tensors["block_in"]; !has {
+		t.Fatal("computed block_in missing from dspark tensors")
+	}
 	if !slices.Equal(tr.DraftedIDs, wantSampled) {
 		t.Fatalf("drafted_ids = %v, want %v", tr.DraftedIDs, wantSampled)
 	}
@@ -840,7 +847,7 @@ func TestHeadDSparkSynthetic(t *testing.T) {
 	}
 	defer outSt.Close()
 	wantNames := []string{
-		"raw/block_in", "raw/fused_context", "raw/layer_out.0", "raw/layer_out.1",
+		"raw/block_in", "raw/layer_out.0", "raw/layer_out.1",
 		"raw/markov_logits_pos0", "raw/trunk_out",
 	}
 	if !slices.Equal(outSt.Names(), wantNames) {
@@ -900,23 +907,23 @@ func TestHeadDetectsOutputMismatch(t *testing.T) {
 	base := []byte(`{"judge":"judge-tiny","cases":[{"kind":"noul","logits":[1.0,2.0],"T":1.3,"p":[0.3,0.7]}]}`)
 	computed := map[string]bool{"logits": true, "T": true, "p": true}
 
-	if _, err := compareHeadGoldenObjects(base, base, "cases", computed, 1e-5, 0.99999); err != nil {
+	if _, err := compareHeadGoldenObjects(base, base, "cases", computed, nil, nil, 1e-5, 0.99999); err != nil {
 		t.Fatalf("identical goldens failed comparison: %v", err)
 	}
 	badVal := []byte(`{"judge":"judge-tiny","cases":[{"kind":"noul","logits":[1.0,2.001],"T":1.3,"p":[0.3,0.7]}]}`)
-	if _, err := compareHeadGoldenObjects(badVal, base, "cases", computed, 1e-5, 0.99999); err == nil {
+	if _, err := compareHeadGoldenObjects(badVal, base, "cases", computed, nil, nil, 1e-5, 0.99999); err == nil {
 		t.Error("perturbed logit passed comparison; expected failure")
 	}
 	badPass := []byte(`{"judge":"other-judge","cases":[{"kind":"noul","logits":[1.0,2.0],"T":1.3,"p":[0.3,0.7]}]}`)
-	if _, err := compareHeadGoldenObjects(badPass, base, "cases", computed, 1e-5, 0.99999); err == nil {
+	if _, err := compareHeadGoldenObjects(badPass, base, "cases", computed, nil, nil, 1e-5, 0.99999); err == nil {
 		t.Error("perturbed passthrough passed comparison; expected failure")
 	}
 	badOrder := []byte(`{"cases":[{"kind":"noul","logits":[1.0,2.0],"T":1.3,"p":[0.3,0.7]}],"judge":"judge-tiny"}`)
-	if _, err := compareHeadGoldenObjects(badOrder, base, "cases", computed, 1e-5, 0.99999); err == nil {
+	if _, err := compareHeadGoldenObjects(badOrder, base, "cases", computed, nil, nil, 1e-5, 0.99999); err == nil {
 		t.Error("reordered top-level keys passed comparison; expected failure")
 	}
 	badItemOrder := []byte(`{"judge":"judge-tiny","cases":[{"kind":"noul","T":1.3,"logits":[1.0,2.0],"p":[0.3,0.7]}]}`)
-	if _, err := compareHeadGoldenObjects(badItemOrder, base, "cases", computed, 1e-5, 0.99999); err == nil {
+	if _, err := compareHeadGoldenObjects(badItemOrder, base, "cases", computed, nil, nil, 1e-5, 0.99999); err == nil {
 		t.Error("reordered item keys passed comparison; expected failure")
 	}
 
@@ -929,8 +936,266 @@ func TestHeadDetectsOutputMismatch(t *testing.T) {
 	if err := writeSafetensorsF32(st2, nil, []safetensorsF32Tensor{{"t", []int{2}, []float32{1.0, 2.01}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := compareSafetensorsFiles(st1, st2, 1e-5, 0.99999); err == nil {
+	if err := compareSafetensorsFiles(st1, st2, nil, 1e-5, 0.99999); err == nil {
 		t.Error("perturbed safetensors tensor passed comparison; expected failure")
+	}
+}
+
+// TestHeadReviewFixesB1ToB4 verifies:
+//   - B.1: passthrough fused_context / block_in are never emitted in tensors or -ref-out;
+//   - B.2: no-target dflash refuses passthrough drafted_ids / draft_logits_* / drafted_text;
+//   - B.3: narrower -emit refuses stale computed fields (e.g. n_tokens, probs, logits) in inputs;
+//   - B.4: -ref-out with Clef -backbone or JEV, and -adapter without -backbone, are errors.
+func TestHeadReviewFixesB1ToB4(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	clefCkpt := filepath.Join("..", "..", "testdata", "clef-tiny")
+	clefBB := filepath.Join("..", "..", "testdata", "qwen3_5-tiny-normw")
+	jevCkpt := filepath.Join("..", "..", "testdata", "jev-tiny")
+	jevAdapter := filepath.Join(jevCkpt, "adapter")
+
+	// B.3: Clef with narrower -emit must reject stale computed fields in inputs (probs, n_tokens).
+	t.Run("B3_clef_stale_computed_field_rejected", func(t *testing.T) {
+		wantRaw, err := os.ReadFile(filepath.Join(clefCkpt, "golden.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Strip only logits, leaving stale probs and n_tokens in inputs.
+		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "items", map[string]bool{"logits": true}, nil, nil)
+		inPath := filepath.Join(dir, "clef_stale.json")
+		if err := os.WriteFile(inPath, inBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		err = runHead([]string{
+			"-ckpt", clefCkpt, "-backbone", clefBB,
+			"-inputs", inPath, "-out", filepath.Join(dir, "clef_stale_out.json"),
+			"-emit", "logits=logits",
+		}, &stderr)
+		if err == nil {
+			t.Fatal("clef narrower -emit accepted stale probs/n_tokens from inputs; want error")
+		}
+	})
+
+	// B.3: Clef default -emit without n_tokens must reject passthrough n_tokens in inputs.
+	t.Run("B3_clef_passthrough_n_tokens_rejected", func(t *testing.T) {
+		wantRaw, err := os.ReadFile(filepath.Join(clefCkpt, "golden.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "items", map[string]bool{"logits": true, "probs": true}, nil, nil)
+		inPath := filepath.Join(dir, "clef_ntok.json")
+		if err := os.WriteFile(inPath, inBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		err = runHead([]string{
+			"-ckpt", clefCkpt, "-backbone", clefBB,
+			"-inputs", inPath, "-out", filepath.Join(dir, "clef_ntok_out.json"),
+		}, &stderr)
+		if err == nil {
+			t.Fatal("clef accepted passthrough n_tokens from inputs; want error")
+		}
+	})
+
+	// B.4: -ref-out with Clef -backbone must error.
+	t.Run("B4_clef_ref_out_with_backbone_rejected", func(t *testing.T) {
+		wantRaw, err := os.ReadFile(filepath.Join(clefCkpt, "golden.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "items", map[string]bool{"n_tokens": true, "logits": true, "probs": true}, nil, nil)
+		inPath := filepath.Join(dir, "clef_refout.json")
+		if err := os.WriteFile(inPath, inBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		err = runHead([]string{
+			"-ckpt", clefCkpt, "-backbone", clefBB,
+			"-inputs", inPath, "-out", filepath.Join(dir, "clef_refout_out.json"),
+			"-ref-out", filepath.Join(dir, "clef_refout_dir"),
+			"-emit", "n_tokens=n_tokens,logits=logits,probs=probs",
+		}, &stderr)
+		if err == nil {
+			t.Fatal("clef with -backbone and -ref-out succeeded; want error")
+		}
+	})
+
+	// B.4: -ref-out with JEV must error.
+	t.Run("B4_jev_ref_out_rejected", func(t *testing.T) {
+		wantRaw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "jev_head_tiny_golden.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "cases", map[string]bool{"T": true, "p": true}, nil, nil)
+		inPath := filepath.Join(dir, "jev_refout.json")
+		if err := os.WriteFile(inPath, inBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		err = runHead([]string{
+			"-ckpt", jevCkpt, "-inputs", inPath,
+			"-out", filepath.Join(dir, "jev_refout_out.json"),
+			"-ref-out", filepath.Join(dir, "jev_ref.safetensors"),
+			"-emit", "T=temperature,p=probs",
+		}, &stderr)
+		if err == nil {
+			t.Fatal("jev with -ref-out succeeded; want error")
+		}
+	})
+
+	// B.4: -adapter without -backbone must error.
+	t.Run("B4_adapter_without_backbone_rejected", func(t *testing.T) {
+		wantRaw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "jev_head_tiny_golden.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inBytes := deriveHeadInputsFromGoldenObject(t, wantRaw, "cases", map[string]bool{"T": true, "p": true}, nil, nil)
+		inPath := filepath.Join(dir, "jev_ad.json")
+		if err := os.WriteFile(inPath, inBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		err = runHead([]string{
+			"-ckpt", jevCkpt, "-adapter", jevAdapter, "-inputs", inPath,
+			"-out", filepath.Join(dir, "jev_ad_out.json"),
+			"-emit", "T=temperature,p=probs",
+		}, &stderr)
+		if err == nil {
+			t.Fatal("jev with -adapter and no -backbone succeeded; want error")
+		}
+	})
+
+	// B.1 & B.2: Build tiny synthetic DFlash checkpoint without target backbone.
+	rng := rand.New(rand.NewPCG(3101, 3102))
+	const (
+		hidden   = 8
+		inter    = 16
+		nLayers  = 1
+		nHeads   = 2
+		nKV      = 1
+		headDim  = 4
+		vocab    = 12
+		nTaps    = 2
+		ctxLen   = 3
+		blockLen = 4
+		maskID   = 11
+	)
+	dfDir := filepath.Join(dir, "dflash-b12")
+	if err := os.MkdirAll(dfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dfCfg := fmt.Sprintf(`{
+		"model_type": "qwen3",
+		"hidden_size": %d, "intermediate_size": %d,
+		"num_hidden_layers": %d, "num_attention_heads": %d,
+		"num_key_value_heads": %d, "head_dim": %d, "vocab_size": %d,
+		"rms_norm_eps": 1e-6, "hidden_act": "silu", "rope_theta": 1000000,
+		"block_size": %d, "mask_token_id": %d, "target_layer_ids": [0, 2]
+	}`, hidden, inter, nLayers, nHeads, nKV, headDim, vocab, blockLen, maskID)
+	if err := os.WriteFile(filepath.Join(dfDir, "config.json"), []byte(dfCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dfTs := []safetensorsF32Tensor{
+		{"fc.weight", []int{hidden, nTaps * hidden}, randSliceF32(rng, hidden*nTaps*hidden, 0, 0.25)},
+		{"hidden_norm.weight", []int{hidden}, randSliceF32(rng, hidden, 1.0, 0.15)},
+		{"norm.weight", []int{hidden}, randSliceF32(rng, hidden, 1.0, 0.15)},
+		{"layers.0.input_layernorm.weight", []int{hidden}, randSliceF32(rng, hidden, 1.0, 0.15)},
+		{"layers.0.post_attention_layernorm.weight", []int{hidden}, randSliceF32(rng, hidden, 1.0, 0.15)},
+		{"layers.0.self_attn.q_proj.weight", []int{nHeads * headDim, hidden}, randSliceF32(rng, nHeads*headDim*hidden, 0, 0.25)},
+		{"layers.0.self_attn.k_proj.weight", []int{nKV * headDim, hidden}, randSliceF32(rng, nKV*headDim*hidden, 0, 0.25)},
+		{"layers.0.self_attn.v_proj.weight", []int{nKV * headDim, hidden}, randSliceF32(rng, nKV*headDim*hidden, 0, 0.25)},
+		{"layers.0.self_attn.o_proj.weight", []int{hidden, nHeads * headDim}, randSliceF32(rng, hidden*nHeads*headDim, 0, 0.25)},
+		{"layers.0.self_attn.q_norm.weight", []int{headDim}, randSliceF32(rng, headDim, 1.0, 0.15)},
+		{"layers.0.self_attn.k_norm.weight", []int{headDim}, randSliceF32(rng, headDim, 1.0, 0.15)},
+		{"layers.0.mlp.gate_proj.weight", []int{inter, hidden}, randSliceF32(rng, inter*hidden, 0, 0.25)},
+		{"layers.0.mlp.up_proj.weight", []int{inter, hidden}, randSliceF32(rng, inter*hidden, 0, 0.25)},
+		{"layers.0.mlp.down_proj.weight", []int{hidden, inter}, randSliceF32(rng, hidden*inter, 0, 0.25)},
+	}
+	if err := writeSafetensorsF32(filepath.Join(dfDir, "model.safetensors"), nil, dfTs); err != nil {
+		t.Fatal(err)
+	}
+	dfRefIn := filepath.Join(dir, "df_ref_in.safetensors")
+	if err := writeSafetensorsF32(dfRefIn, nil, []safetensorsF32Tensor{
+		{"raw/fused_context", []int{ctxLen, hidden}, randSliceF32(rng, ctxLen*hidden, 0, 0.5)},
+		{"raw/block_in", []int{blockLen, hidden}, randSliceF32(rng, blockLen*hidden, 0, 0.5)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// B.1: Passthrough fused_context and block_in must NOT be emitted in tensors or -ref-out.
+	t.Run("B1_passthrough_fused_and_block_in_not_emitted", func(t *testing.T) {
+		inPath := filepath.Join(dir, "df_b1.json")
+		outPath := filepath.Join(dir, "df_b1_out.json")
+		refOut := filepath.Join(dir, "df_b1_ref_out.safetensors")
+		inJSON := `{"meta":{},"traces":[{"name":"raw","block_size":4,"target_layer_ids":[0,2],"mask_token_id":11}]}`
+		if err := os.WriteFile(inPath, []byte(inJSON), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		if err := runHead([]string{
+			"-ckpt", dfDir, "-inputs", inPath, "-ref-in", dfRefIn,
+			"-out", outPath, "-ref-out", refOut, "-emit", "tensors=tensors",
+		}, &stderr); err != nil {
+			t.Fatalf("runHead(dflash b1): %v\n%s", err, stderr.String())
+		}
+		gotRaw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Traces []struct {
+				Tensors map[string]headTensorStats `json:"tensors"`
+			} `json:"traces"`
+		}
+		if err := json.Unmarshal(gotRaw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if _, has := got.Traces[0].Tensors["fused_context"]; has {
+			t.Error("passthrough fused_context was emitted in tensors")
+		}
+		if _, has := got.Traces[0].Tensors["block_in"]; has {
+			t.Error("passthrough block_in was emitted in tensors")
+		}
+		st, err := safetensors.OpenFile(refOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if st.Has("raw/fused_context") {
+			t.Error("passthrough raw/fused_context was written to -ref-out")
+		}
+		if st.Has("raw/block_in") {
+			t.Error("passthrough raw/block_in was written to -ref-out")
+		}
+	})
+
+	// B.2: No-target dflash must reject passthrough drafted_ids, draft_logits_*, and drafted_text.
+	for _, tc := range []struct {
+		name  string
+		extra string
+	}{
+		{"drafted_ids", `,"drafted_ids":[1,2,3]`},
+		{"draft_logits_topk", `,"draft_logits_topk":[[[1,0.5]]]`},
+		{"draft_logits_pos0_first64", `,"draft_logits_pos0_first64":[0.1,0.2]`},
+		{"drafted_text", `,"drafted_text":"stale"`},
+	} {
+		t.Run("B2_no_target_rejects_"+tc.name, func(t *testing.T) {
+			inPath := filepath.Join(dir, "df_b2_"+tc.name+".json")
+			inJSON := `{"meta":{},"traces":[{"name":"raw","block_size":4,"target_layer_ids":[0,2],"mask_token_id":11` + tc.extra + `}]}`
+			if err := os.WriteFile(inPath, []byte(inJSON), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			err := runHead([]string{
+				"-ckpt", dfDir, "-inputs", inPath, "-ref-in", dfRefIn,
+				"-out", filepath.Join(dir, "df_b2_out_"+tc.name+".json"),
+				"-emit", "tensors=tensors",
+			}, &stderr)
+			if err == nil {
+				t.Fatalf("no-target dflash accepted passthrough %s; want error", tc.name)
+			}
+		})
 	}
 }
 

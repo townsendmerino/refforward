@@ -12,7 +12,7 @@ type rawLlamaConfig struct {
 	HiddenSize             int             `json:"hidden_size"`
 	NumHiddenLayers        int             `json:"num_hidden_layers"`
 	NumAttentionHeads      int             `json:"num_attention_heads"`
-	NumKeyValueHeads       int             `json:"num_key_value_heads"`
+	NumKeyValueHeads       optNullableInt  `json:"num_key_value_heads"`
 	HeadDim                int             `json:"head_dim"`
 	IntermediateSize       int             `json:"intermediate_size"`
 	MaxPositionEmbeddings  int             `json:"max_position_embeddings"`
@@ -155,6 +155,7 @@ type rawLlamaConfig struct {
 	MambaProjBias                   *bool           `json:"mamba_proj_bias"`
 	TimeStepLimit                   json.RawMessage `json:"time_step_limit"`
 	TimeStepMin                     *float64        `json:"time_step_min"`
+	MambaDtMin                      *float64        `json:"mamba_dt_min"`
 	HybridOverridePattern           string          `json:"hybrid_override_pattern"`
 	AttentionHeadDim                *int            `json:"attention_head_dim"`
 	MLPHiddenAct                    string          `json:"mlp_hidden_act"`

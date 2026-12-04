@@ -285,6 +285,51 @@ func validatePixtralMeta(meta orderedObject, cfg vision.PixtralConfig, sizes [][
 					return fmt.Errorf("meta.grids[%d] = %v, want %v from size %v / patch %d", i, got[i], want, s, cfg.PatchSize)
 				}
 			}
+		case "config", "vision_config":
+			var obj orderedObject
+			if err := json.Unmarshal(f.Raw, &obj); err != nil {
+				return fmt.Errorf("meta.%s: expected JSON object: %w", f.Key, err)
+			}
+			for _, sf := range obj {
+				switch sf.Key {
+				case "hidden_size":
+					if err := checkNestedMetaInt(f.Key, sf, cfg.HiddenSize); err != nil {
+						return err
+					}
+				case "intermediate_size":
+					if err := checkNestedMetaInt(f.Key, sf, cfg.IntermediateSize); err != nil {
+						return err
+					}
+				case "num_hidden_layers":
+					if err := checkNestedMetaInt(f.Key, sf, cfg.NumHiddenLayers); err != nil {
+						return err
+					}
+				case "num_attention_heads":
+					if err := checkNestedMetaInt(f.Key, sf, cfg.NumAttentionHeads); err != nil {
+						return err
+					}
+				case "head_dim":
+					if err := checkNestedMetaInt(f.Key, sf, cfg.HeadDim); err != nil {
+						return err
+					}
+				case "num_channels":
+					if err := checkNestedMetaInt(f.Key, sf, cfg.NumChannels); err != nil {
+						return err
+					}
+				case "image_size":
+					if err := checkNestedMetaInt(f.Key, sf, cfg.ImageSize); err != nil {
+						return err
+					}
+				case "patch_size":
+					if err := checkNestedMetaInt(f.Key, sf, cfg.PatchSize); err != nil {
+						return err
+					}
+				case "rope_theta":
+					if err := checkNestedMetaFloat(f.Key, sf, cfg.RopeTheta); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 	return nil

@@ -229,9 +229,9 @@ func resolveNemotronHMamba2(raw *rawLlamaConfig, rmsEps float64) (Mamba2Config, 
 			return Mamba2Config{}, err
 		}
 	}
-	dtMin := 0.001
-	if raw.TimeStepMin != nil {
-		dtMin = *raw.TimeStepMin
+	dtMin, err := mergeOptFloat("time_step_min", "mamba_dt_min", raw.TimeStepMin, raw.MambaDtMin, 0.001)
+	if err != nil {
+		return Mamba2Config{}, err
 	}
 	if math.IsNaN(dtMin) || math.IsInf(dtMin, 0) || dtMin < 0 {
 		return Mamba2Config{}, fmt.Errorf("time_step_min must be finite and non-negative, got %g", dtMin)
@@ -373,6 +373,19 @@ func mergeOptBool(nameA, nameB string, a, b *bool, def bool) (bool, error) {
 	return def, nil
 }
 
+func mergeOptFloat(nameA, nameB string, a, b *float64, def float64) (float64, error) {
+	if a != nil && b != nil && *a != *b {
+		return 0, fmt.Errorf("conflicting %s (%g) and %s (%g)", nameA, *a, nameB, *b)
+	}
+	if a != nil {
+		return *a, nil
+	}
+	if b != nil {
+		return *b, nil
+	}
+	return def, nil
+}
+
 func rejectNemotronHOnlyFields(raw *rawLlamaConfig) error {
 	switch {
 	case raw.HybridOverridePattern != "":
@@ -407,6 +420,8 @@ func rejectNemotronHOnlyFields(raw *rawLlamaConfig) error {
 		return fmt.Errorf("moe_latent_size is only implemented for nemotron_h, not %q", raw.ModelType)
 	case raw.TimeStepMin != nil && raw.ModelType != "granitemoehybrid":
 		return fmt.Errorf("time_step_min is only implemented for granitemoehybrid and nemotron_h, not %q", raw.ModelType)
+	case raw.MambaDtMin != nil:
+		return fmt.Errorf("mamba_dt_min is only implemented for nemotron_h, not %q", raw.ModelType)
 	default:
 		return nil
 	}
