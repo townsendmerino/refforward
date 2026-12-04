@@ -346,13 +346,34 @@ true/false, `attention_context_right > 0`, `conv_kernel_size` 1/5/7, `residual_w
 ## Released checkpoints against goinfer's released-model goldens (2026-12-03)
 
 `refforward -ckpt <dir> -prompt-ids <golden prompt>`, last-position logits against goinfer's committed Hugging Face goldens
-(short prompts, linux/amd64). These are readings, not passing anchors: most exceed the 1e-5 bar, and no float64 Hugging Face
-run has been made for them.
+(short prompts, linux/amd64). These are readings, not passing anchors: most exceed the 1e-5 bar against goldens computed in
+float32 or bfloat16.
 
 - Same top token, maximum difference at most 4e-5: TinyMistral-248M (two goldens), Qwen2.5-0.5B-Instruct, TinyLlama-1.1B
   (two goldens), InternLM2.5-1.8B, Qwen3-1.7B, Qwen3-VL-2B (text), SmolLM3-3B, Olmo-3-7B, Olmo-Hybrid-7B, Aya Expanse 8B,
   Granite 4.2 3B, Phi-3 mini 4k, Gemma 3 4B (text), Ministral 3 3B (text), Command R7B.
-- Same top token, larger difference, cause not established: Spark X2.5 1.7B (2.9e-4), Gemma 4 E2B (0.34), Qwen1.5-MoE-A2.7B
-  (0.23), Moonlight 16B (0.60), DeepSeek V2 Lite (2.1), Granite 4.0 H Tiny (0.40). The Gemma 4, Qwen1.5-MoE, Moonlight, Granite H and
-  DeepSeek goldens were computed in bfloat16, which is a likely cause; it has not been shown.
+- Same top token, larger difference: Spark X2.5 1.7B (2.9e-4), Gemma 4 E2B (0.34), Qwen1.5-MoE-A2.7B (0.23), Moonlight 16B
+  (0.60), DeepSeek V2 Lite (2.1), Granite 4.0 H Tiny (0.40). Spark X2.5 has not been looked into; the others are explained below.
+
+### The larger differences against float64 Hugging Face
+
+Each checkpoint was cut to its first layers (all of them for Gemma 4 E2B), and run on the golden's prompt in refforward and
+in transformers 5.12.0 (CPU, eager attention), once with its float32 casts raised to float64 and once in bfloat16.
+Maximum last-position logit difference against refforward:
+
+| Checkpoint | Layers | HF float64 | HF bfloat16 |
+|---|---|---|---|
+| Qwen1.5-MoE-A2.7B | 2 | 9.3e-14 | 0.35 |
+| Granite 4.0 H Tiny | 7 | 5.9e-14 | 0.12 |
+| Moonlight 16B | 3 | 7.2e-14 | 0.15 |
+| Gemma 4 E2B | all | 1.6e-13 | 0.28 |
+| DeepSeek V2 Lite, as shipped | 3 | 2.7 | 2.6 |
+| DeepSeek V2 Lite, with the YaRN attention factor | 3 | 1.2e-13 | 0.20 |
+| DeepSeek V2 Lite, with the YaRN attention factor | all | not run | 0.36 |
+
+For the first four, the goldens' difference is bfloat16 precision. DeepSeek V2 Lite has a second cause: transformers 5.12.0
+does not multiply the attention scale by `yarn_get_mscale(factor, mscale_all_dim)²`, as DeepSeek's own modeling code and
+later transformers releases do (`yarn_apply_mscale`). refforward applies it; "with the YaRN attention factor" is 5.12.0 with
+that factor (1.5896 here) added to its scale. The golden was computed without it.
+
 - Phi-3's sliding window (2047) is not exercised by these prompts; only the synthetic test covers it.
