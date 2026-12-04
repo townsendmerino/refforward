@@ -353,6 +353,6 @@ run has been made for them.
   (two goldens), InternLM2.5-1.8B, Qwen3-1.7B, Qwen3-VL-2B (text), SmolLM3-3B, Olmo-3-7B, Olmo-Hybrid-7B, Aya Expanse 8B,
   Granite 4.2 3B, Phi-3 mini 4k, Gemma 3 4B (text), Ministral 3 3B (text), Command R7B.
 - Same top token, larger difference, cause not established: Spark X2.5 1.7B (2.9e-4), Gemma 4 E2B (0.34), Qwen1.5-MoE-A2.7B
-  (0.23), Moonlight 16B (0.60), DeepSeek V2 Lite (2.1), Granite 4.0 H Tiny (0.40). The Gemma 4, Qwen1.5-MoE, Moonlight and
+  (0.23), Moonlight 16B (0.60), DeepSeek V2 Lite (2.1), Granite 4.0 H Tiny (0.40). The Gemma 4, Qwen1.5-MoE, Moonlight, Granite H and
   DeepSeek goldens were computed in bfloat16, which is a likely cause; it has not been shown.
 - Phi-3's sliding window (2047) is not exercised by these prompts; only the synthetic test covers it.
