@@ -16,6 +16,23 @@ type KDAConfig struct {
 	LowerBound     float64 // log-space decay lower bound (< 0, e.g. -5.0)
 }
 
+// dropBailingHybridUnusedFields clears three settings the released bailing_hybrid
+// config carries that its modeling code does not use: use_qk_norm (never read),
+// use_bias=false (never read) and partial_rotary_factor (overwritten with 1.0).
+func dropBailingHybridUnusedFields(raw *rawLlamaConfig) error {
+	if raw.ModelType != "bailing_hybrid" {
+		return nil
+	}
+	if raw.UseBias != nil && *raw.UseBias {
+		return fmt.Errorf("use_bias=true is not implemented for bailing_hybrid")
+	}
+	if p := raw.PartialRotaryFactor; p != nil && *p != 0.5 && *p != 1.0 {
+		return fmt.Errorf("partial_rotary_factor=%g is not implemented for bailing_hybrid (only 0.5 or 1, which its modeling code ignores)", *p)
+	}
+	raw.UseQKNorm, raw.UseBias, raw.PartialRotaryFactor = nil, nil, nil
+	return nil
+}
+
 // resolveBailingHybridFields validates bailing_hybrid-specific KDA fields and
 // rejects them by name on every other family.
 func resolveBailingHybridFields(raw *rawLlamaConfig) (KDAConfig, error) {

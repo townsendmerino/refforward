@@ -168,6 +168,10 @@ decoupled `head_dim`, ungated MLA with `top_k=1` and `short_conv_kernel_size=5` 
 `layer_group_size=1`) were also compared once against `pin_bailing_hybrid_tiny.py` with its float32 casts raised to
 float64; all 4 agree with refforward to 1.6e-15 on the last-token logits.
 
+The released `inclusionAI/Ling-3.0-tiny` config sets `use_qk_norm=true`, `use_bias=false` and `partial_rotary_factor=0.5`.
+Its modeling code reads neither of the first two and overwrites the third with 1.0, so refforward accepts and ignores them for
+`bailing_hybrid`.
+
 ### Code the anchors do not reach
 
 A mutation check of the new vision, heads and Kimi Delta Attention code (flip one operator per line, run the tests) left these
