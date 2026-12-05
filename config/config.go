@@ -276,6 +276,11 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, err
 	}
 
+	dropNemotronHUnusedFields(&raw)
+	if err := dropLagunaUnusedFields(&raw); err != nil {
+		return Llama{}, err
+	}
+
 	logitScale, err := resolveC5Fields(&raw)
 	if err != nil {
 		return Llama{}, err

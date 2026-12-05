@@ -15,9 +15,6 @@ func normalizeNemotronHRaw(raw *rawLlamaConfig) error {
 		return rejectNemotronHOnlyFields(raw)
 	}
 
-	if raw.RopeTheta != nil {
-		return fmt.Errorf("rope_theta is not used by nemotron_h")
-	}
 	if raw.RopeScaling != nil {
 		return fmt.Errorf("rope_scaling is not used by nemotron_h")
 	}

@@ -172,6 +172,11 @@ The released `inclusionAI/Ling-3.0-tiny` config sets `use_qk_norm=true`, `use_bi
 Its modeling code reads neither of the first two and overwrites the third with 1.0, so refforward accepts and ignores them for
 `bailing_hybrid`.
 
+For released configs, refforward also accepts and ignores settings the modeling code does not use: `rope_theta`,
+`partial_rotary_factor=1` and a `norm_eps` equal to `layer_norm_epsilon` on `nemotron_h`; on `laguna`, a top-level
+`partial_rotary_factor` that both layer types override and a `rope_parameters.original_max_position_embeddings` equal to
+`full_attention`'s.
+
 ### Code the anchors do not reach
 
 A mutation check of the new vision, heads and Kimi Delta Attention code (flip one operator per line, run the tests) left these

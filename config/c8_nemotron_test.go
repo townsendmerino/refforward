@@ -140,11 +140,6 @@ func TestParseC8NemotronHOptionsAndRejections(t *testing.T) {
 			wantSub: "attention_bias",
 		},
 		{
-			name:    "rope_theta_rejected",
-			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"rope_theta":10000}`,
-			wantSub: "rope_theta",
-		},
-		{
 			name:    "sliding_window_rejected",
 			json:    `{"model_type":"nemotron_h","vocab_size":64,"hidden_size":32,"num_attention_heads":2,"num_key_value_heads":2,"sliding_window":16}`,
 			wantSub: "sliding_window",
