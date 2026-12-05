@@ -610,17 +610,7 @@ func runHeadJEV(opts headRunOptions) (err error) {
 					err = fmt.Errorf("close lora adapter: %w", cerr)
 				}
 			}()
-			srcMods := adapter.Modules()
-			fwdMods := make([]forward.LoRAModule, len(srcMods))
-			for i, sm := range srcMods {
-				fwdMods[i] = forward.LoRAModule{
-					Name:  sm.Name,
-					Scale: sm.Scale,
-					A:     sm.A,
-					B:     sm.B,
-				}
-			}
-			if err := bb.ApplyLoRA(fwdMods); err != nil {
+			if err := bb.ApplyLoRA(forwardLoRAModules(adapter)); err != nil {
 				return fmt.Errorf("apply lora adapter %s: %w", adapterDir, err)
 			}
 		}

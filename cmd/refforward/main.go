@@ -18,6 +18,12 @@
 // preserving exact key order, and optionally writing a companion full-logits
 // JSON file (`-full-out`).
 //
+// `refforward hidden` writes a causal decoder's post-final-norm hidden states for
+// each prompt of an inputs JSON file (`{"meta": {...}, "prompts": [[ids], ...]}`):
+// every position, or only the last with `-last`. With `-adapter` (a PEFT LoRA
+// directory, applied unmerged) each prompt also carries `base_hidden`, the states
+// without the adapter.
+//
 // `refforward encode` runs a bidirectional encoder checkpoint on every case of
 // an inputs JSON file (`{"meta": {...}, "ids_field": "input_ids", "cases": [{...}]}`),
 // copying `meta` keys to the top level in input order (validating known checkpoint
@@ -116,6 +122,8 @@ func main() {
 			args, run = args[1:], runAudio
 		case "head":
 			args, run = args[1:], runHead
+		case "hidden":
+			args, run = args[1:], runHidden
 		}
 	}
 	if err := run(args, os.Stderr); err != nil {
