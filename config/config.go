@@ -262,7 +262,7 @@ func Parse(data []byte) (Llama, error) {
 	switch raw.ModelType {
 	case "llama", "qwen2", "qwen3", "mistral", "phi3", "internlm2", "internlm3",
 		"granite", "smollm3", "ministral3", "olmo3",
-		"spark2_5", "glm_ocr", "qwen2_5_vl", "qwen3_vl",
+		"spark2_5", "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe",
 		"cohere", "cohere2", "gpt2",
 		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "flint", "llama4", "laguna",
 		"gemma", "gemma2", "gemma3", "gemma4",
@@ -506,7 +506,7 @@ func Parse(data []byte) (Llama, error) {
 	}
 	qkNorm := QKNormNone
 	switch raw.ModelType {
-	case "qwen3", "qwen3_vl", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4", "lfm2", "qwen3_next", "qwen3_5", "qwen3_5_moe", "qwen3_asr":
+	case "qwen3", "qwen3_vl", "qwen3_vl_moe", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4", "lfm2", "qwen3_next", "qwen3_5", "qwen3_5_moe", "qwen3_asr":
 		qkNorm = QKNormPerHead
 	case "olmo3", "olmo_hybrid":
 		qkNorm = QKNormWhole

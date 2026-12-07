@@ -34,7 +34,7 @@ func (m *Model) AllHidden(inputIDs []int) ([][]float64, error) {
 	if err != nil {
 		return nil, err
 	}
-	hidden, err := m.forwardHidden(x, inputIDs, defaultPositions(len(inputIDs)), nil, 1, 1, time.Now(), nil)
+	hidden, err := m.forwardHidden(x, inputIDs, defaultPositions(len(inputIDs)), nil, nil, 1, 1, time.Now(), nil)
 	if err != nil {
 		return nil, err
 	}

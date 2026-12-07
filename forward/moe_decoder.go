@@ -154,7 +154,15 @@ func loadDecoderMoELayer(cfg config.Llama, store *safetensors.Store, pfx string)
 		}
 
 		if store.Has(pfx + "mlp.experts.gate_up_proj") {
-			if err := loadStackedExperts(store, pfx+"mlp.experts.", nExp, hSize, inter, moe.experts); err != nil {
+			guView, err := store.View(pfx + "mlp.experts.gate_up_proj")
+			if err != nil {
+				return nil, err
+			}
+			if len(guView.Shape) == 3 && guView.Shape[1] == hSize && guView.Shape[2] == 2*inter && hSize != 2*inter {
+				if err := loadLlama4TransposedExperts(store, pfx+"mlp.experts.", nExp, hSize, inter, moe.experts); err != nil {
+					return nil, err
+				}
+			} else if err := loadStackedExperts(store, pfx+"mlp.experts.", nExp, hSize, inter, moe.experts); err != nil {
 				return nil, err
 			}
 		} else {

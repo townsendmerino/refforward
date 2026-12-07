@@ -122,7 +122,7 @@ func resolveMoELayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) (layerT
 			}
 		}
 
-	case "qwen3_moe":
+	case "qwen3_moe", "qwen3_vl_moe":
 		useSW := raw.UseSlidingWindow != nil && *raw.UseSlidingWindow
 		sw := optInt(raw.SlidingWindow, 0)
 		for i := range n {

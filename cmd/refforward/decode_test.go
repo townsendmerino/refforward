@@ -767,3 +767,113 @@ func TestDecodeFlatImageFeaturesAndPositionIDs(t *testing.T) {
 		t.Errorf("expected image_features_shape error, got %v", err)
 	}
 }
+
+// TestDecodeMultiLayoutsAndSections verifies multi-image layouts (with
+// bidirectional second_causal_logits) and named sections (with DeepStack
+// residual injection).
+func TestDecodeMultiLayoutsAndSections(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// 1. Two-image layouts on committed gemma3-vl-tiny.
+	g3Ckpt := filepath.Join("..", "..", "testdata", "gemma3-vl-tiny")
+	f0 := make([]float64, 4*64)
+	f1 := make([]float64, 4*64)
+	for i := range f0 {
+		f0[i] = float64((i%13)-6) * 0.04
+		f1[i] = float64((i%11)-5) * 0.05
+	}
+	layIn := filepath.Join(dir, "two_in.json")
+	layOut := filepath.Join(dir, "two_out.json")
+	layDoc := map[string]any{
+		"meta": map[string]any{
+			"image_features": [][]float64{f0, f1},
+		},
+		"layouts": map[string]any{
+			"interleaved": map[string]any{
+				"input_ids": []int{2, 7, 254, 260, 260, 260, 260, 253, 13, 254, 260, 260, 260, 260, 253, 21},
+				"spans":     [][2]int{{3, 4}, {10, 4}},
+			},
+		},
+	}
+	rawLay, _ := json.Marshal(layDoc)
+	if err := os.WriteFile(layIn, rawLay, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if err := runDecode([]string{
+		"-ckpt", g3Ckpt, "-inputs", layIn, "-out", layOut, "-n-new", "3",
+	}, &stderr); err != nil {
+		t.Fatalf("runDecode layouts: %v\n%s", err, stderr.String())
+	}
+	outBytes, err := os.ReadFile(layOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var layGot struct {
+		Layouts struct {
+			Interleaved struct {
+				Logits              [][]float64 `json:"logits"`
+				SecondCausalLogits  [][]float64 `json:"second_causal_logits"`
+				SecondCausalMaxDiff float64     `json:"second_causal_max_abs_diff"`
+				ContinuationIDs     []int       `json:"continuation_ids"`
+			} `json:"interleaved"`
+		} `json:"layouts"`
+	}
+	if err := json.Unmarshal(outBytes, &layGot); err != nil {
+		t.Fatal(err)
+	}
+	if len(layGot.Layouts.Interleaved.Logits) != 16 || len(layGot.Layouts.Interleaved.ContinuationIDs) != 3 {
+		t.Fatalf("unexpected layout output shapes: logits=%d cont=%d",
+			len(layGot.Layouts.Interleaved.Logits), len(layGot.Layouts.Interleaved.ContinuationIDs))
+	}
+	if layGot.Layouts.Interleaved.SecondCausalMaxDiff < 1e-3 {
+		t.Errorf("second_causal_max_abs_diff = %g, want >= 1e-3", layGot.Layouts.Interleaved.SecondCausalMaxDiff)
+	}
+
+	// 2. Named sections with DeepStack on committed glm-ocr-tiny (hidden_size=48).
+	glmCkpt := filepath.Join("..", "..", "testdata", "glm-ocr-tiny")
+	merged := make([]float64, 2*48)
+	ds0 := make([]float64, 2*48)
+	for i := range merged {
+		merged[i] = float64((i%9)-4) * 0.05
+		ds0[i] = float64((i%7)-3) * 0.1
+	}
+	secIn := filepath.Join(dir, "sec_in.json")
+	secOut := filepath.Join(dir, "sec_out.json")
+	secDoc := map[string]any{
+		"meta": map[string]any{"image_token": 150},
+		"sections": map[string]any{
+			"text":  map[string]any{"ids": []int{1, 2, 3}},
+			"plain": map[string]any{"ids": []int{1, 150, 150, 3}, "merged": merged},
+			"image": map[string]any{"ids": []int{1, 150, 150, 3}, "merged": merged, "deepstack": [][]float64{ds0}},
+		},
+	}
+	rawSec, _ := json.Marshal(secDoc)
+	if err := os.WriteFile(secIn, rawSec, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if err := runDecode([]string{"-ckpt", glmCkpt, "-inputs", secIn, "-out", secOut}, &stderr); err != nil {
+		t.Fatalf("runDecode sections: %v\n%s", err, stderr.String())
+	}
+	secBytes, err := os.ReadFile(secOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secGot struct {
+		Text  struct{ Logits []float64 } `json:"text"`
+		Plain struct{ Logits []float64 } `json:"plain"`
+		Image struct{ Logits []float64 } `json:"image"`
+	}
+	if err := json.Unmarshal(secBytes, &secGot); err != nil {
+		t.Fatal(err)
+	}
+	if len(secGot.Text.Logits) == 0 || len(secGot.Image.Logits) != len(secGot.Plain.Logits) {
+		t.Fatalf("unexpected section logits lengths: text=%d plain=%d image=%d",
+			len(secGot.Text.Logits), len(secGot.Plain.Logits), len(secGot.Image.Logits))
+	}
+	if d := maxAbs(secGot.Image.Logits, secGot.Plain.Logits); d < 1e-3 {
+		t.Errorf("deepstack vs plain max_abs_diff = %g, want >= 1e-3 (DeepStack had no effect)", d)
+	}
+}

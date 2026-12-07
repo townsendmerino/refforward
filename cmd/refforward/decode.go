@@ -34,6 +34,10 @@ type parsedDecodeInputs struct {
 	hasExpectArgmax bool
 	expectCont      []int
 	hasExpectCont   bool
+	layouts         orderedObject
+	hasLayouts      bool
+	sections        orderedObject
+	hasSections     bool
 	keyOrder        []string
 }
 
@@ -98,6 +102,26 @@ func parseDecodeInputs(raw []byte) (parsedDecodeInputs, error) {
 			}
 			out.expectCont = ids
 			out.hasExpectCont = true
+		case "layouts":
+			if bytes.Equal(bytes.TrimSpace(f.Raw), []byte("null")) {
+				return parsedDecodeInputs{}, fmt.Errorf("layouts must be a JSON object, got null")
+			}
+			var l orderedObject
+			if err := json.Unmarshal(f.Raw, &l); err != nil {
+				return parsedDecodeInputs{}, fmt.Errorf("layouts: %w", err)
+			}
+			out.layouts = l
+			out.hasLayouts = true
+		case "sections":
+			if bytes.Equal(bytes.TrimSpace(f.Raw), []byte("null")) {
+				return parsedDecodeInputs{}, fmt.Errorf("sections must be a JSON object, got null")
+			}
+			var s orderedObject
+			if err := json.Unmarshal(f.Raw, &s); err != nil {
+				return parsedDecodeInputs{}, fmt.Errorf("sections: %w", err)
+			}
+			out.sections = s
+			out.hasSections = true
 		case "key_order":
 			if bytes.Equal(bytes.TrimSpace(f.Raw), []byte("null")) {
 				return parsedDecodeInputs{}, fmt.Errorf("key_order must be a string array, got null")
@@ -172,6 +196,37 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 		return fmt.Errorf("parse inputs %s: %w", *inPath, err)
 	}
 
+	meta := append(orderedObject(nil), in.meta...)
+	if *note != "" {
+		nb, err := json.Marshal(*note)
+		if err != nil {
+			return fmt.Errorf("marshal note: %w", err)
+		}
+		meta.set("note", nb)
+	}
+
+	if in.hasLayouts || in.hasSections {
+		model, err := forward.Load(*ckpt)
+		if err != nil {
+			return fmt.Errorf("load checkpoint: %w", err)
+		}
+		defer func() {
+			if cerr := model.Close(); cerr != nil && err == nil {
+				err = fmt.Errorf("close checkpoint: %w", cerr)
+			}
+		}()
+		if err := validateDecodeMeta(meta, model.Config()); err != nil {
+			return fmt.Errorf("meta validation: %w", err)
+		}
+		progress := func(p forward.Progress) {
+			if p.Kind == forward.ProgressLayer && *verbose {
+				fmt.Fprintf(stderr, "  step %d of %d  layer %d/%d  %.2fs\n",
+					p.Step, p.TotalSteps, p.Layer, p.TotalLayers, p.Elapsed.Seconds())
+			}
+		}
+		return runDecodeMulti(model, meta, in, *nNewFlag, *outPath, progress, stderr)
+	}
+
 	idsField, err := resolveDecodeIDsField(idsFieldSet, *idsFieldFlag, in.hasIDsField, in.idsField)
 	if err != nil {
 		return err
@@ -183,15 +238,6 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 	}
 	if len(promptIDs) == 0 {
 		return fmt.Errorf("meta.%s is empty", idsField)
-	}
-
-	meta := append(orderedObject(nil), in.meta...)
-	if *note != "" {
-		nb, err := json.Marshal(*note)
-		if err != nil {
-			return fmt.Errorf("marshal note: %w", err)
-		}
-		meta.set("note", nb)
 	}
 
 	for _, sp := range specs {

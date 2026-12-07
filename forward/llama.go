@@ -200,7 +200,7 @@ func (m *Model) LastLogitsWithPositions(inputIDs []int, positions [][3]int) ([]f
 	if err != nil {
 		return nil, err
 	}
-	return m.forwardEmbedsWithIDs(x, inputIDs, positions, nil, 1, 1, time.Now(), nil)
+	return m.forwardEmbedsWithIDs(x, inputIDs, positions, nil, nil, 1, 1, time.Now(), nil)
 }
 
 // defaultPositions builds scalar positions [pos, pos, pos] for a text-only
@@ -226,7 +226,7 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 	if err != nil {
 		return nil, err
 	}
-	return m.forwardEmbedsWithIDs(x, inputIDs, defaultPositions(len(inputIDs)), nil, step, totalSteps, start, onProgress)
+	return m.forwardEmbedsWithIDs(x, inputIDs, defaultPositions(len(inputIDs)), nil, nil, step, totalSteps, start, onProgress)
 }
 
 // forwardEmbeds runs the decoder stack over pre-embedded hidden states x and
@@ -246,11 +246,11 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 //
 // The scalars are 1.0 for every family except granite (see config.Llama).
 func (m *Model) forwardEmbeds(x [][]float64, positions [][3]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
-	return m.forwardEmbedsWithIDs(x, nil, positions, nil, step, totalSteps, start, onProgress)
+	return m.forwardEmbedsWithIDs(x, nil, positions, nil, nil, step, totalSteps, start, onProgress)
 }
 
-func (m *Model) forwardEmbedsWithIDs(x [][]float64, inputIDs []int, positions [][3]int, bidirSpans [][2]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
-	hidden, err := m.forwardHidden(x, inputIDs, positions, bidirSpans, step, totalSteps, start, onProgress)
+func (m *Model) forwardEmbedsWithIDs(x [][]float64, inputIDs []int, positions [][3]int, bidirSpans [][2]int, patches []EmbedPatch, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
+	hidden, err := m.forwardHidden(x, inputIDs, positions, bidirSpans, patches, step, totalSteps, start, onProgress)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +269,7 @@ func (m *Model) forwardEmbedsWithIDs(x [][]float64, inputIDs []int, positions []
 
 // forwardHidden runs the transformer layer stack over pre-embedded hidden states
 // x (mutating x in place) and returns the pre-final-norm sequence states.
-func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int, bidirSpans [][2]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([][]float64, error) {
+func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int, bidirSpans [][2]int, patches []EmbedPatch, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([][]float64, error) {
 	if m.closed {
 		return nil, fmt.Errorf("model is closed")
 	}
@@ -379,6 +379,17 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 			for pos := range x {
 				for d := range x[pos] {
 					x[pos][d] *= sc
+				}
+			}
+		}
+		for _, patch := range patches {
+			if l < len(patch.DeepStack) {
+				ds := patch.DeepStack[l]
+				for i, vec := range ds {
+					dst := x[patch.Start+i]
+					for d := range dst {
+						dst[d] += vec[d]
+					}
 				}
 			}
 		}

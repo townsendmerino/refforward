@@ -37,10 +37,13 @@ type ProgressFunc func(Progress)
 // a multimodal text decoder's placeholder run). When Bidirectional is true,
 // positions inside [Start, Start+len(Vectors)) attend bidirectionally to every
 // position in the span (widening sliding-window masks back to Start if needed).
+// When DeepStack is non-empty, DeepStack[l] (of shape [len(Vectors)][hiddenSize])
+// is added to x[Start : Start+len(Vectors)] immediately after decoder layer l.
 type EmbedPatch struct {
 	Start         int
 	Vectors       [][]float64
 	Bidirectional bool
+	DeepStack     [][][]float64
 }
 
 func bidirectionalSpans(patches []EmbedPatch) [][2]int {
@@ -65,7 +68,31 @@ func (m *Model) LastLogitsWithEmbeds(inputIDs []int, positions [][3]int, patches
 	if err != nil {
 		return nil, err
 	}
-	return m.forwardEmbedsWithIDs(x, inputIDs, pos, bidirectionalSpans(patches), 1, 1, time.Now(), onProgress)
+	return m.forwardEmbedsWithIDs(x, inputIDs, pos, bidirectionalSpans(patches), patches, 1, 1, time.Now(), onProgress)
+}
+
+// AllLogitsWithEmbeds runs one full-sequence forward pass on inputIDs with
+// explicit 3-stream positions and spliced embedding patches (including optional
+// bidirectional spans and DeepStack injections), returning logits for every
+// sequence position [len(inputIDs)][vocab_size].
+func (m *Model) AllLogitsWithEmbeds(inputIDs []int, positions [][3]int, patches []EmbedPatch, onProgress ProgressFunc) ([][]float64, error) {
+	pos, err := resolvePositions(len(inputIDs), positions)
+	if err != nil {
+		return nil, err
+	}
+	x, err := m.embedWithPatches(inputIDs, patches)
+	if err != nil {
+		return nil, err
+	}
+	hidden, err := m.forwardHidden(x, inputIDs, pos, bidirectionalSpans(patches), patches, 1, 1, time.Now(), onProgress)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]float64, len(hidden))
+	for i := range hidden {
+		out[i] = m.projectLogits(hidden[i])
+	}
+	return out, nil
 }
 
 // GreedyContinueWithEmbeds computes promptIDs' last-position logits under
@@ -89,7 +116,7 @@ func (m *Model) GreedyContinueWithEmbeds(promptIDs []int, positions [][3]int, pa
 	if err != nil {
 		return nil, nil, err
 	}
-	lastLogits, err := m.forwardEmbedsWithIDs(x, promptIDs, pos, bidirSpans, 1, totalSteps, start, onProgress)
+	lastLogits, err := m.forwardEmbedsWithIDs(x, promptIDs, pos, bidirSpans, patches, 1, totalSteps, start, onProgress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -114,7 +141,7 @@ func (m *Model) GreedyContinueWithEmbeds(promptIDs []int, positions [][3]int, pa
 		if err != nil {
 			return nil, nil, err
 		}
-		logits, err := m.forwardEmbedsWithIDs(xStep, curIDs, curPos, bidirSpans, step, totalSteps, start, onProgress)
+		logits, err := m.forwardEmbedsWithIDs(xStep, curIDs, curPos, bidirSpans, patches, step, totalSteps, start, onProgress)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -160,6 +187,18 @@ func (m *Model) embedWithPatches(inputIDs []int, patches []EmbedPatch) ([][]floa
 					pi, i, len(vec), m.cfg.HiddenSize)
 			}
 			copy(x[patch.Start+i], vec)
+		}
+		for dl, layerVecs := range patch.DeepStack {
+			if len(layerVecs) != len(patch.Vectors) {
+				return nil, fmt.Errorf("embed patch %d deepstack layer %d length (%d) != vectors length (%d)",
+					pi, dl, len(layerVecs), len(patch.Vectors))
+			}
+			for i, vec := range layerVecs {
+				if len(vec) != m.cfg.HiddenSize {
+					return nil, fmt.Errorf("embed patch %d deepstack layer %d vector %d length (%d) != hidden_size (%d)",
+						pi, dl, i, len(vec), m.cfg.HiddenSize)
+				}
+			}
 		}
 	}
 	return x, nil
