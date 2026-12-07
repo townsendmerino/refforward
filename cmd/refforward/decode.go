@@ -296,6 +296,10 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	positions, patches, err = resolveDecodeVisionInputs(*ckpt, model.Config(), meta, promptIDs, positions, patches)
+	if err != nil {
+		return err
+	}
 	if needScalarCos && positions == nil {
 		return fmt.Errorf("-emit requests scalar_position_logits_cosine, but meta omits positions")
 	}

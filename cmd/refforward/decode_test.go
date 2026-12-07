@@ -877,3 +877,23 @@ func TestDecodeMultiLayoutsAndSections(t *testing.T) {
 		t.Errorf("deepstack vs plain max_abs_diff = %g, want >= 1e-3 (DeepStack had no effect)", d)
 	}
 }
+
+// TestQwen25VLMRoPEPositions verifies 3D M-RoPE position generation for
+// single-image and two-image Qwen2.5-VL prompts.
+func TestQwen25VLMRoPEPositions(t *testing.T) {
+	t.Parallel()
+	// prefix [2,7,42,298] (len 4) + 6 image tokens (grid [1,4,6], merge=2 -> 1x2x3) + suffix [13,88,5]
+	ids := []int{2, 7, 42, 298, 299, 299, 299, 299, 299, 299, 13, 88, 5}
+	got, err := qwen25VLMRoPEPositions(ids, 299, [][3]int{{1, 4, 6}}, 2)
+	if err != nil {
+		t.Fatalf("qwen25VLMRoPEPositions: %v", err)
+	}
+	want := [][3]int{
+		{0, 0, 0}, {1, 1, 1}, {2, 2, 2}, {3, 3, 3},
+		{4, 4, 4}, {4, 4, 5}, {4, 4, 6}, {4, 5, 4}, {4, 5, 5}, {4, 5, 6},
+		{7, 7, 7}, {8, 8, 8}, {9, 9, 9},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("positions = %v, want %v", got, want)
+	}
+}
