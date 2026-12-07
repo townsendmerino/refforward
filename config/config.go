@@ -221,6 +221,7 @@ type Llama struct {
 	ParallelMoEDense        bool    // parallel dense GeGLU + routed MoE FFN with extra norms (Gemma 4 MoE)
 	HiddenSizePerLayerInput int     // > 0 enables Gemma 4 per-layer embeddings (PLE)
 	VocabSizePerLayerInput  int     // PLE token embedding table vocab size (Gemma 4)
+	BidirectionalVision     bool    // image-feature spans attend bidirectionally (Gemma 3, Gemma 4 use_bidirectional_attention="vision")
 
 	NormPlacement      NormPlacement
 	QKNorm             QKNormKind
@@ -557,6 +558,7 @@ func Parse(data []byte) (Llama, error) {
 		ParallelMoEDense:        gemmaRes.parallelMoEDense,
 		HiddenSizePerLayerInput: gemmaRes.hiddenSizePerLayerInput,
 		VocabSizePerLayerInput:  gemmaRes.vocabSizePerLayerInput,
+		BidirectionalVision:     gemmaRes.bidirectionalVision,
 		NormPlacement:           normPlacement,
 		QKNorm:                  qkNorm,
 		AttnQueryBeta:           queryBeta,

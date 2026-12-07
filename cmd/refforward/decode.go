@@ -205,12 +205,7 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 		return err
 	}
 
-	positions, patches, err := parseMetaEmbedInputs(meta, len(promptIDs))
-	if err != nil {
-		return err
-	}
-
-	var needCont, needSample, needScalarCos, needAllLogits, needPLEInputs bool
+	var needCont, needSample, needScalarCos, needAllLogits, needPLEInputs, needCausalOnly bool
 	for _, sp := range specs {
 		switch sp.Quantity {
 		case dqtyContinuationIDs:
@@ -223,16 +218,12 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 			needAllLogits = true
 		case dqtyPLEInputs:
 			needPLEInputs = true
+		case dqtyCausalOnlyArgmax, dqtyCausalOnlyLastLogits:
+			needCausalOnly = true
 		}
 	}
 	if needSample && !in.hasSampleIDs {
 		return fmt.Errorf("-emit requests sample, but inputs file omits sample_ids")
-	}
-	if needScalarCos && positions == nil {
-		return fmt.Errorf("-emit requests scalar_position_logits_cosine, but meta omits positions")
-	}
-	if needAllLogits && (positions != nil || len(patches) > 0) {
-		return fmt.Errorf("-emit all_argmax/all_logits is not supported with meta.positions or meta.image_features")
 	}
 	if in.hasExpectCont && !needCont {
 		needCont = true
@@ -253,6 +244,17 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 
 	if err := validateDecodeMeta(meta, model.Config()); err != nil {
 		return fmt.Errorf("meta validation: %w", err)
+	}
+
+	positions, patches, err := parseMetaEmbedInputs(meta, len(promptIDs), model.Config())
+	if err != nil {
+		return err
+	}
+	if needScalarCos && positions == nil {
+		return fmt.Errorf("-emit requests scalar_position_logits_cosine, but meta omits positions")
+	}
+	if needAllLogits && (positions != nil || len(patches) > 0) {
+		return fmt.Errorf("-emit all_argmax/all_logits is not supported with meta.positions or meta.image_features")
 	}
 
 	progress := func(p forward.Progress) {
@@ -310,6 +312,23 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 		scalarCos = cosineSimNoFMA(lastLogits, plainLogits)
 	}
 
+	var (
+		causalOnlyLogits []float64
+		causalOnlyArgmax int
+	)
+	if needCausalOnly {
+		causalPatches := make([]forward.EmbedPatch, len(patches))
+		for i, p := range patches {
+			p.Bidirectional = false
+			causalPatches[i] = p
+		}
+		causalOnlyLogits, err = model.LastLogitsWithEmbeds(promptIDs, positions, causalPatches, progress)
+		if err != nil {
+			return fmt.Errorf("causal-only forward: %w", err)
+		}
+		causalOnlyArgmax = forward.Argmax(causalOnlyLogits)
+	}
+
 	argmax := forward.Argmax(lastLogits)
 	if err := checkDecodedTokenGuards(
 		meta,
@@ -349,6 +368,10 @@ func runDecode(args []string, stderr io.Writer) (err error) {
 			val = allLogits
 		case dqtyPLEInputs:
 			val = pleInputs
+		case dqtyCausalOnlyArgmax:
+			val = causalOnlyArgmax
+		case dqtyCausalOnlyLastLogits:
+			val = causalOnlyLogits
 		}
 		if err != nil {
 			return fmt.Errorf("compute %s=%s: %w", sp.Name, sp.Quantity, err)

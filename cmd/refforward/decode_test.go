@@ -612,3 +612,158 @@ func TestDecodeMRoPEAndEmbedPatch(t *testing.T) {
 		t.Errorf("scalar_position_logits_cosine diff = %.3e > 1e-5 (got=%g want=%g)", d, gotCos, wantCos)
 	}
 }
+
+// TestDecodeFlatImageFeaturesAndPositionIDs verifies that flat []float64
+// image_features + image_token_start + [3][seq] position_ids produce the exact
+// same logits as 2D [][]float64 image_features + image_start + [seq][3]
+// positions, and that bidirectional Gemma 3 VL image blocks differ from
+// causal_only_last_logits.
+func TestDecodeFlatImageFeaturesAndPositionIDs(t *testing.T) {
+	t.Parallel()
+	ckpt := filepath.Join("..", "..", "testdata", "glm-ocr-tiny")
+	goldenPath := filepath.Join("..", "..", "testdata", "glm_ocr_tiny_mrope_golden.json")
+	goldenRaw, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatalf("read golden: %v", err)
+	}
+	var src struct {
+		PromptIDs     []int       `json:"prompt_ids"`
+		Positions     [][3]int    `json:"positions"`
+		ImageStart    int         `json:"image_start"`
+		NImageTokens  int         `json:"n_image_tokens"`
+		ImageFeatures [][]float64 `json:"image_features"`
+		LastLogits    []float64   `json:"last_logits"`
+		Argmax        int         `json:"argmax"`
+	}
+	if err := json.Unmarshal(goldenRaw, &src); err != nil {
+		t.Fatalf("unmarshal golden: %v", err)
+	}
+
+	var flat []float64
+	for _, row := range src.ImageFeatures {
+		flat = append(flat, row...)
+	}
+	posIDs := make([][]int, 3)
+	for s := range 3 {
+		posIDs[s] = make([]int, len(src.Positions))
+		for i, p := range src.Positions {
+			posIDs[s][i] = p[s]
+		}
+	}
+
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "flat_inputs.json")
+	outPath := filepath.Join(dir, "flat_golden.json")
+	inDoc := map[string]any{
+		"ids_field": "input_ids",
+		"meta": map[string]any{
+			"input_ids":            src.PromptIDs,
+			"position_ids":         posIDs,
+			"image_token_start":    src.ImageStart,
+			"n_image_tokens":       src.NImageTokens,
+			"image_features_shape": []int{1, len(src.ImageFeatures), len(src.ImageFeatures[0])},
+			"image_features":       flat,
+		},
+	}
+	rawIn, _ := json.Marshal(inDoc)
+	if err := os.WriteFile(inPath, rawIn, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if err := runDecode([]string{
+		"-ckpt", ckpt,
+		"-inputs", inPath,
+		"-out", outPath,
+		"-emit", "argmax=argmax,last_logits=last_logits",
+	}, &stderr); err != nil {
+		t.Fatalf("runDecode flat: %v\n%s", err, stderr.String())
+	}
+	outRaw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Argmax     int       `json:"argmax"`
+		LastLogits []float64 `json:"last_logits"`
+	}
+	if err := json.Unmarshal(outRaw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Argmax != src.Argmax {
+		t.Errorf("argmax = %d, want %d", got.Argmax, src.Argmax)
+	}
+	if d := maxAbs(got.LastLogits, src.LastLogits); d > 1e-5 {
+		t.Errorf("flat vs golden last_logits max_abs_diff = %.3e > 1e-5", d)
+	}
+
+	// Bidirectional vs causal_only on committed gemma3-vl-tiny.
+	g3Ckpt := filepath.Join("..", "..", "testdata", "gemma3-vl-tiny")
+	g3Feats := make([]float64, 4*64)
+	for i := range g3Feats {
+		g3Feats[i] = float64((i%17)-8) * 0.05
+	}
+	g3In := filepath.Join(dir, "g3_inputs.json")
+	g3Out := filepath.Join(dir, "g3_golden.json")
+	g3Doc := map[string]any{
+		"ids_field": "input_ids",
+		"meta": map[string]any{
+			"input_ids":            []int{2, 7, 42, 260, 260, 260, 260, 13, 88},
+			"image_token_start":    3,
+			"mm_tokens_per_image":  4,
+			"image_features_shape": []int{1, 4, 64},
+			"image_features":       g3Feats,
+		},
+	}
+	rawG3, _ := json.Marshal(g3Doc)
+	if err := os.WriteFile(g3In, rawG3, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if err := runDecode([]string{
+		"-ckpt", g3Ckpt,
+		"-inputs", g3In,
+		"-out", g3Out,
+		"-emit", "argmax=argmax,last_logits=last_logits,causal_only_argmax=causal_only_argmax,causal_only_last_logits=causal_only_last_logits",
+	}, &stderr); err != nil {
+		t.Fatalf("runDecode gemma3 bidir: %v\n%s", err, stderr.String())
+	}
+	g3Raw, err := os.ReadFile(g3Out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g3Got struct {
+		LastLogits           []float64 `json:"last_logits"`
+		CausalOnlyLastLogits []float64 `json:"causal_only_last_logits"`
+	}
+	if err := json.Unmarshal(g3Raw, &g3Got); err != nil {
+		t.Fatal(err)
+	}
+	if d := maxAbs(g3Got.LastLogits, g3Got.CausalOnlyLastLogits); d < 1e-3 {
+		t.Errorf("gemma3 bidirectional vs causal_only diff = %.3e, want >= 1e-3 (bidirectional mask had no effect)", d)
+	}
+
+	// Negative check: shape mismatch fails loudly.
+	badIn := filepath.Join(dir, "bad_shape.json")
+	badDoc := map[string]any{
+		"ids_field": "input_ids",
+		"meta": map[string]any{
+			"input_ids":            []int{2, 7, 42, 260, 260, 260, 260, 13, 88},
+			"image_token_start":    3,
+			"image_features_shape": []int{1, 3, 64},
+			"image_features":       g3Feats,
+		},
+	}
+	rawBad, _ := json.Marshal(badDoc)
+	if err := os.WriteFile(badIn, rawBad, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if err := runDecode([]string{
+		"-ckpt", g3Ckpt,
+		"-inputs", badIn,
+		"-out", filepath.Join(dir, "bad_out.json"),
+		"-emit", "argmax=argmax",
+	}, &stderr); err == nil || !strings.Contains(err.Error(), "image_features_shape") {
+		t.Errorf("expected image_features_shape error, got %v", err)
+	}
+}

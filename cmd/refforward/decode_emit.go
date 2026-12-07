@@ -26,6 +26,8 @@ const (
 	dqtyAllArgmax                 decodeQuantity = "all_argmax"
 	dqtyAllLogits                 decodeQuantity = "all_logits"
 	dqtyPLEInputs                 decodeQuantity = "ple_inputs"
+	dqtyCausalOnlyArgmax          decodeQuantity = "causal_only_argmax"
+	dqtyCausalOnlyLastLogits      decodeQuantity = "causal_only_last_logits"
 )
 
 var validDecodeQuantities = map[decodeQuantity]bool{
@@ -41,6 +43,8 @@ var validDecodeQuantities = map[decodeQuantity]bool{
 	dqtyAllArgmax:                 true,
 	dqtyAllLogits:                 true,
 	dqtyPLEInputs:                 true,
+	dqtyCausalOnlyArgmax:          true,
+	dqtyCausalOnlyLastLogits:      true,
 }
 
 // decodeEmitSpec maps one output JSON field name to the decoder quantity to compute.

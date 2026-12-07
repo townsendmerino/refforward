@@ -34,10 +34,23 @@ type ProgressFunc func(Progress)
 
 // EmbedPatch replaces a contiguous span of token embeddings starting at Start
 // with pre-computed feature vectors (for example, vision features spliced into
-// a multimodal text decoder's placeholder run).
+// a multimodal text decoder's placeholder run). When Bidirectional is true,
+// positions inside [Start, Start+len(Vectors)) attend bidirectionally to every
+// position in the span (widening sliding-window masks back to Start if needed).
 type EmbedPatch struct {
-	Start   int
-	Vectors [][]float64
+	Start         int
+	Vectors       [][]float64
+	Bidirectional bool
+}
+
+func bidirectionalSpans(patches []EmbedPatch) [][2]int {
+	var spans [][2]int
+	for _, p := range patches {
+		if p.Bidirectional && len(p.Vectors) > 0 {
+			spans = append(spans, [2]int{p.Start, p.Start + len(p.Vectors)})
+		}
+	}
+	return spans
 }
 
 // LastLogitsWithEmbeds runs one full-sequence forward pass on inputIDs after
@@ -52,7 +65,7 @@ func (m *Model) LastLogitsWithEmbeds(inputIDs []int, positions [][3]int, patches
 	if err != nil {
 		return nil, err
 	}
-	return m.forwardEmbedsWithIDs(x, inputIDs, pos, 1, 1, time.Now(), onProgress)
+	return m.forwardEmbedsWithIDs(x, inputIDs, pos, bidirectionalSpans(patches), 1, 1, time.Now(), onProgress)
 }
 
 // GreedyContinueWithEmbeds computes promptIDs' last-position logits under
@@ -71,11 +84,12 @@ func (m *Model) GreedyContinueWithEmbeds(promptIDs []int, positions [][3]int, pa
 	start := time.Now()
 	totalSteps := max(1, nNew)
 
+	bidirSpans := bidirectionalSpans(patches)
 	x, err := m.embedWithPatches(promptIDs, patches)
 	if err != nil {
 		return nil, nil, err
 	}
-	lastLogits, err := m.forwardEmbedsWithIDs(x, promptIDs, pos, 1, totalSteps, start, onProgress)
+	lastLogits, err := m.forwardEmbedsWithIDs(x, promptIDs, pos, bidirSpans, 1, totalSteps, start, onProgress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -100,7 +114,7 @@ func (m *Model) GreedyContinueWithEmbeds(promptIDs []int, positions [][3]int, pa
 		if err != nil {
 			return nil, nil, err
 		}
-		logits, err := m.forwardEmbedsWithIDs(xStep, curIDs, curPos, step, totalSteps, start, onProgress)
+		logits, err := m.forwardEmbedsWithIDs(xStep, curIDs, curPos, bidirSpans, step, totalSteps, start, onProgress)
 		if err != nil {
 			return nil, nil, err
 		}

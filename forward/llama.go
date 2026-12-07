@@ -200,7 +200,7 @@ func (m *Model) LastLogitsWithPositions(inputIDs []int, positions [][3]int) ([]f
 	if err != nil {
 		return nil, err
 	}
-	return m.forwardEmbedsWithIDs(x, inputIDs, positions, 1, 1, time.Now(), nil)
+	return m.forwardEmbedsWithIDs(x, inputIDs, positions, nil, 1, 1, time.Now(), nil)
 }
 
 // defaultPositions builds scalar positions [pos, pos, pos] for a text-only
@@ -226,7 +226,7 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 	if err != nil {
 		return nil, err
 	}
-	return m.forwardEmbedsWithIDs(x, inputIDs, defaultPositions(len(inputIDs)), step, totalSteps, start, onProgress)
+	return m.forwardEmbedsWithIDs(x, inputIDs, defaultPositions(len(inputIDs)), nil, step, totalSteps, start, onProgress)
 }
 
 // forwardEmbeds runs the decoder stack over pre-embedded hidden states x and
@@ -246,11 +246,11 @@ func (m *Model) lastLogits(inputIDs []int, step, totalSteps int, start time.Time
 //
 // The scalars are 1.0 for every family except granite (see config.Llama).
 func (m *Model) forwardEmbeds(x [][]float64, positions [][3]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
-	return m.forwardEmbedsWithIDs(x, nil, positions, step, totalSteps, start, onProgress)
+	return m.forwardEmbedsWithIDs(x, nil, positions, nil, step, totalSteps, start, onProgress)
 }
 
-func (m *Model) forwardEmbedsWithIDs(x [][]float64, inputIDs []int, positions [][3]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
-	hidden, err := m.forwardHidden(x, inputIDs, positions, step, totalSteps, start, onProgress)
+func (m *Model) forwardEmbedsWithIDs(x [][]float64, inputIDs []int, positions [][3]int, bidirSpans [][2]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([]float64, error) {
+	hidden, err := m.forwardHidden(x, inputIDs, positions, bidirSpans, step, totalSteps, start, onProgress)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +269,7 @@ func (m *Model) forwardEmbedsWithIDs(x [][]float64, inputIDs []int, positions []
 
 // forwardHidden runs the transformer layer stack over pre-embedded hidden states
 // x (mutating x in place) and returns the pre-final-norm sequence states.
-func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([][]float64, error) {
+func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int, bidirSpans [][2]int, step, totalSteps int, start time.Time, onProgress ProgressFunc) ([][]float64, error) {
 	if m.closed {
 		return nil, fmt.Errorf("model is closed")
 	}
@@ -330,14 +330,14 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 			case layer.moe != nil || layer.isMLPOnly:
 				opOut = m.mlp(layer, h)
 			default:
-				opOut, _, _ = m.attention(layer, h, positions, nil, nil)
+				opOut, _, _ = m.attention(layer, h, positions, bidirSpans, nil, nil)
 			}
 			addScaled(x, opOut, m.cfg.ResidualMultiplier)
 		} else if m.cfg.NormPlacement == config.NormParallel {
 			// Parallel attention + MLP sharing one input_layernorm (Cohere, Cohere2):
 			// hidden = residual + attn(norm(residual)) + mlp(norm(residual)).
 			h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
-			attnOut, _, _ := m.attention(layer, h, positions, srcK, srcV)
+			attnOut, _, _ := m.attention(layer, h, positions, bidirSpans, srcK, srcV)
 			mlpOut := m.mlp(layer, h)
 			addScaled(x, attnOut, m.cfg.ResidualMultiplier)
 			addScaled(x, mlpOut, m.cfg.ResidualMultiplier)
@@ -353,7 +353,7 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 			} else if layer.kda != nil {
 				opOut = evalKDA(layer.kda, h, m.cfg.HiddenSize, m.cfg.RMSNormEps)
 			} else {
-				opOut, ks, vs = m.attention(layer, h, positions, srcK, srcV)
+				opOut, ks, vs = m.attention(layer, h, positions, bidirSpans, srcK, srcV)
 			}
 			if isKVSource[l] {
 				savedK[l] = ks
@@ -493,9 +493,25 @@ func (m *Model) normIf(x [][]float64, w, b []float64) [][]float64 {
 // post-RoPE query scaling (Ministral 3), scaled dot-product attention over
 // causalWindowStart(pos, slidingWindow)..pos inclusive, and optional head-wise
 // sigmoid output gating (Spark 2.5) before the output projection.
-func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, srcK, srcV [][]float64) ([][]float64, [][]float64, [][]float64) {
+func attnKeyRange(pos, slidingWindow, chunkSize int, bidirSpans [][2]int) (int, int) {
+	lo := attnWindowStart(pos, slidingWindow, chunkSize)
+	hi := pos + 1
+	for _, sp := range bidirSpans {
+		if pos >= sp[0] && pos < sp[1] {
+			if sp[0] < lo {
+				lo = sp[0]
+			}
+			if sp[1] > hi {
+				hi = sp[1]
+			}
+		}
+	}
+	return lo, hi
+}
+
+func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, bidirSpans [][2]int, srcK, srcV [][]float64) ([][]float64, [][]float64, [][]float64) {
 	if layer.mla != nil {
-		return m.mlaAttention(layer, h, positions), nil, nil
+		return m.mlaAttention(layer, h, positions, bidirSpans), nil, nil
 	}
 	seqLen := len(h)
 	hSize := m.cfg.HiddenSize
@@ -561,7 +577,7 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, 
 		softcap: m.cfg.AttnLogitSoftcap,
 		sinks:   layer.attnSinks,
 		keyRange: func(pos int) (int, int) {
-			return attnWindowStart(pos, layer.slidingWindow, layer.chunkSize), pos + 1
+			return attnKeyRange(pos, layer.slidingWindow, layer.chunkSize, bidirSpans)
 		},
 	})
 	if layer.attnGateAct != config.AttnGateNone {

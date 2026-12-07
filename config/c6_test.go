@@ -101,6 +101,9 @@ func TestLoadC6Fixtures(t *testing.T) {
 		if cfg.Layers[1].SlidingWindow != 0 || cfg.Layers[1].RoPE.Theta != 1000000.0 {
 			t.Fatalf("layer 1 = %+v", cfg.Layers[1])
 		}
+		if !cfg.BidirectionalVision {
+			t.Fatalf("gemma3 BidirectionalVision = false, want true")
+		}
 	})
 
 	t.Run("gemma4-moe-kv-tiny", func(t *testing.T) {
@@ -117,6 +120,9 @@ func TestLoadC6Fixtures(t *testing.T) {
 		}
 		if cfg.AttentionScale != 1.0 || cfg.FinalLogitSoftcap != 30.0 {
 			t.Fatalf("scale=%g softcap=%g, want (1, 30)", cfg.AttentionScale, cfg.FinalLogitSoftcap)
+		}
+		if cfg.BidirectionalVision {
+			t.Fatalf("gemma4 without use_bidirectional_attention=vision has BidirectionalVision = true, want false")
 		}
 		if cfg.MoE.NumExperts != 8 || cfg.MoE.NumExpertsPerTok != 2 || cfg.MoE.IntermediateSize != 16 {
 			t.Fatalf("MoE = %+v", cfg.MoE)

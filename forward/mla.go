@@ -204,7 +204,7 @@ func expandMLAKV(kvLatent, kRot [][]float64, mla *mlaLayer, cfg config.MLAConfig
 
 // mlaAttention evaluates Multi-head Latent Attention for one decoder layer and
 // returns the output projection [seqLen][hiddenSize].
-func (m *Model) mlaAttention(layer *llamaLayer, h [][]float64, positions [][3]int) [][]float64 {
+func (m *Model) mlaAttention(layer *llamaLayer, h [][]float64, positions [][3]int, bidirSpans [][2]int) [][]float64 {
 	mlaCfg := m.cfg.MLA
 	hSize := m.cfg.HiddenSize
 	nHeads := layer.numHeads
@@ -221,7 +221,7 @@ func (m *Model) mlaAttention(layer *llamaLayer, h [][]float64, positions [][3]in
 		vHeadDim: mlaCfg.VHeadDim,
 		scale:    m.cfg.AttentionScale,
 		keyRange: func(pos int) (int, int) {
-			return attnWindowStart(pos, layer.slidingWindow, layer.chunkSize), pos + 1
+			return attnKeyRange(pos, layer.slidingWindow, layer.chunkSize, bidirSpans)
 		},
 	})
 	if layer.attnGateAct != config.AttnGateNone {

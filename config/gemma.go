@@ -59,6 +59,7 @@ type gemmaResolved struct {
 	parallelMoEDense        bool
 	hiddenSizePerLayerInput int
 	vocabSizePerLayerInput  int
+	bidirectionalVision     bool
 }
 
 // resolveGemmaFields validates Gemma-family config fields, rejecting Gemma-only
@@ -70,9 +71,11 @@ func resolveGemmaFields(raw *rawLlamaConfig) (gemmaResolved, error) {
 
 	var out gemmaResolved
 
-	if err := validateGemmaBidirectional(raw); err != nil {
+	bidirVision, err := validateGemmaBidirectional(raw)
+	if err != nil {
 		return gemmaResolved{}, err
 	}
+	out.bidirectionalVision = bidirVision
 
 	// query_pre_attn_scalar: Gemma 2 and Gemma 3 only (default 256).
 	switch raw.ModelType {
@@ -189,35 +192,37 @@ func resolveGemmaSoftcaps(raw *rawLlamaConfig, out *gemmaResolved) error {
 	return nil
 }
 
-func validateGemmaBidirectional(raw *rawLlamaConfig) error {
+func validateGemmaBidirectional(raw *rawLlamaConfig) (bool, error) {
 	if !hasJSONValue(raw.UseBidirectionalAttention) {
-		return nil
+		return raw.ModelType == "gemma3", nil
 	}
 	trimmed := bytes.TrimSpace(raw.UseBidirectionalAttention)
 	if raw.ModelType == "gemma4" {
 		var s string
 		if err := json.Unmarshal(trimmed, &s); err == nil {
 			switch s {
-			case "", "vision":
+			case "":
+				return false, nil
+			case "vision":
 				// Text-only forward with use_bidirectional_attention="vision" uses
-				// standard causal masking (Gemma4Model.forward).
-				return nil
+				// standard causal masking; spliced image spans attend bidirectionally.
+				return true, nil
 			case "all":
-				return fmt.Errorf("use_bidirectional_attention=%q is not implemented for causal gemma4 decoder", s)
+				return false, fmt.Errorf("use_bidirectional_attention=%q is not implemented for causal gemma4 decoder", s)
 			default:
-				return fmt.Errorf("use_bidirectional_attention=%q is not implemented for gemma4", s)
+				return false, fmt.Errorf("use_bidirectional_attention=%q is not implemented for gemma4", s)
 			}
 		}
-		return fmt.Errorf("use_bidirectional_attention=%s is not valid for gemma4", string(trimmed))
+		return false, fmt.Errorf("use_bidirectional_attention=%s is not valid for gemma4", string(trimmed))
 	}
 	var b bool
 	if err := json.Unmarshal(trimmed, &b); err == nil {
 		if b {
-			return fmt.Errorf("use_bidirectional_attention=true is not implemented for %s", raw.ModelType)
+			return false, fmt.Errorf("use_bidirectional_attention=true is not implemented for %s", raw.ModelType)
 		}
-		return nil
+		return raw.ModelType == "gemma3", nil
 	}
-	return fmt.Errorf("use_bidirectional_attention=%s is not valid for %s", string(trimmed), raw.ModelType)
+	return false, fmt.Errorf("use_bidirectional_attention=%s is not valid for %s", string(trimmed), raw.ModelType)
 }
 
 func rejectGemma4OnlyFields(raw *rawLlamaConfig) error {
