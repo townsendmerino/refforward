@@ -465,9 +465,9 @@ Argmax and all six continuation tokens match. `llama-nsa-tiny/model.safetensors`
 `decoder/testdata/llama_nsa_tiny.safetensors.gz` gunzipped, bytes unchanged. goinfer has no `config.json` for it:
 `llama-nsa-tiny/config.json` is derived, being the golden's own `config` object written out.
 
-**What stands behind it.** Not a run of the reference. The golden is the output of a PyTorch re-implementation of `naive.py`
-whose script was never committed and is lost. refforward's implementation was written from the public source, read and not run,
-and without reading goinfer's implementation:
+**What stands behind it.** The golden is the output of a PyTorch re-implementation of `naive.py` whose script was never
+committed and is lost. refforward's implementation was written from the public source, without reading goinfer's
+implementation:
 
 - the family's model and config classes, `modeling_llama_nsa.py` and `configuration_llama_nsa.py`, shipped as custom code with
   the released checkpoint (Hugging Face Hub, `zen-E/NSA-1B`, revision `3dc3694d2f873820122b094276ae626a44f00a36`);
@@ -477,10 +477,32 @@ and without reading goinfer's implementation:
   a copy from `zhenyi4/ssa`, commit `0afede76`, that differs in an import path, a guard on the compressed gate and an extra
   return value.)
 
-So agreement to 4e-15 shows that two independent readings of the same source agree. It does not show that either matches an
-execution of that source, and nothing here does: the kernel needs Triton and a GPU, and it asserts a query-to-key/value head
-ratio that is a multiple of 16, so it refuses the fixture (4 heads on 2) outright. Only `naive.py` accepts the golden's
-configuration.
+On 2026-12-08 that source was run once, outside the test suite, under transformers 5.16.1 and torch 2.14.0, in float64 with
+its float32 casts raised: the released model class with `naive.py`'s `naive_nsa_with_compression` in the place of the kernel,
+called with the same arguments. On the committed fixture it gives the committed argmax and continuation, last-token logits
+4.163e-15 from the golden and 5.107e-15 from refforward. So the golden, lost script or not, is what `naive.py` computes.
+
+The kernel itself was not run: it needs Triton and a GPU, and it asserts a query-to-key/value head ratio that is a multiple
+of 16, so it would refuse the fixture (4 heads on 2) outright. What the run did and did not use of the released code:
+
+- used as released: `LlamaNSAAttention` (the projections, the three sigmoid gates of `g_proj`, RoPE), the decoder layer, the
+  model and the head, and `naive.py` unmodified (its `@torch.compile` on the block mean switched off by
+  `TORCHDYNAMO_DISABLE=1`);
+- substituted: `parallel_nsa` by `naive_nsa_with_compression`; `LigerRMSNorm` and `LigerSwiGLUMLP` (the `liger_kernel`
+  package is not installed) by the released file's own `LlamaRMSNorm` and `LlamaMLP`;
+- supplied, because the released file targets transformers 4.x: the 4.x default RoPE initializer
+  (`ROPE_INIT_FUNCTIONS["default"]`, which 5.x no longer has), and no causal mask (the released forward builds one with a 4.x
+  keyword and hands it to the attention, which never reads it).
+
+**Options with no committed golden.** The same run compared random 3-layer models, 57 in all. 50 agree with refforward to
+4.7e-14 on the last-token logits: prompts of 1 to 70 tokens around the block size, shorter than one block among them;
+`block_size` 1, 2, 3, 8 and 64; `block_counts` 1, 2, 4, 8 and 16, with fewer blocks in the sequence than the count; `window_size`
+0, 1, 3 and 64; group sizes 1, 2, 4, 16 (twice, at 16 and 32 heads) and a null `num_key_value_heads`; `head_dim` 6, 8, 24 and
+32; `rms_norm_eps`, `rope_theta`, `intermediate_size`, 1 and 6 layers, a `max_position_embeddings` below the prompt length;
+and a config naming only the sizes (so `block_size` 64, `block_counts` 16, `window_size` 512, as many KV heads as heads) on 24,
+70 and 150 tokens. 6 are options refforward refuses by name that the reference runs: `block_counts` 3, `inference_mode`
+`dense`, `attention_bias`, `mlp_bias`, another activation, `rope_scaling`. 1 the reference cannot build under 5.16.1: a tied
+head. The comparison found nothing to fix.
 
 **Where the reference states the op twice and the two differ.** `naive.py` reads `block_counts` blocks; the kernel rounds the
 count up to a power of two and reads that many. refforward refuses a `block_counts` that is not a power of two. The kernel adds
@@ -491,7 +513,8 @@ count up to a power of two and reads that many. refforward refuses a `block_coun
 refforward takes the lower block index first. A tie changes what is read only when more blocks tie than there are picks left:
 with `block_counts` 1, a query in the second block before that block is complete scores the first block and its own block at
 exactly 1 each, and refforward then reads the first block (`TestNSATopKTieRule`). The golden has `block_counts` 2, where the
-same tie picks both.
+same tie picks both. The comparison above includes that case (`block_counts` 1 on 6 and 24 tokens) and agrees: on this
+torch build, CPU `topk` also returns the lower index of an exact tie. That is an observation about one build, not a rule.
 
 **What the golden does and does not pin**, measured by changing one line of `forward/nsa.go` at a time. Caught by the anchor
 (logits move by 0.9 or more): the causal mask of the compressed branch in three wrong forms, not forcing the query's own block,
@@ -504,15 +527,15 @@ block size (an incomplete block's compressed key is never read), and marking lat
 Also not distinguished: the order in which picked blocks are summed, and scaling the query against scaling the score (the
 fixture's scale is 0.25, a power of two, so the two are the same number).
 
-**Not reached.** A prompt shorter than one block, a sequence with fewer blocks than `block_counts`, `window_size` 0,
-`block_counts` 1 and a group size of 1: synthetic tests only (`TestNSACausalPrefixes` also holds every prefix of a 17-token
-prompt bit-identical to the same position of the full run, under five settings). Group sizes above 2, the released
-checkpoint's 16 among them: nothing. A `head_dim` that is not a power of four, where the reference's `head_dim ** -0.5` and
-refforward's `1/sqrt(head_dim)` may differ in the last bit. The released
-checkpoint itself: its `config.json` parses (`TestParseLlamaNSAReleasedConfig`), but no forward of it has been compared with
-anything. Refused by name, having nothing behind them: `attention_bias`, `rope_scaling`, `mlp_bias`, an `inference_mode` other
-than `sparse` (the modeling code stores the key and never reads it), and bidirectional spans. Not implemented: per-token
-`block_counts` tensors, variable-length batches (`cu_seqlens`) and the key/value cache path.
+**Not reached.** Inside the test suite, a prompt shorter than one block, a sequence with fewer blocks than `block_counts`,
+`window_size` 0, `block_counts` 1 and a group size of 1 are held by synthetic tests (`TestNSACausalPrefixes` also holds every
+prefix of a 17-token prompt bit-identical to the same position of the full run, under five settings), and group sizes above
+2 by nothing; the comparison above is what covers them against the reference. Not reached by anything: the Triton kernel the
+released model actually calls, and so its order of summing the branches and its rounding of `block_counts`; a tied head; the
+released checkpoint itself, whose `config.json` parses (`TestParseLlamaNSAReleasedConfig`) but of which no forward has been
+compared with anything. Refused by name, having nothing behind them: `attention_bias`, `rope_scaling`, `mlp_bias`, an
+`inference_mode` other than `sparse` (the modeling code stores the key and never reads it), and bidirectional spans. Not
+implemented: per-token `block_counts` tensors, variable-length batches (`cu_seqlens`) and the key/value cache path.
 
 ### C14 qwen4_moe
 

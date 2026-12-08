@@ -69,8 +69,8 @@ per architecture.
   with full and sliding attention), `olmicro` (a NoPE Gated DeltaNet and gated-attention
   hybrid), `qwen4_moe` (the Qwen4-Exp text decoder: hyper-connection residual streams,
   indexed attention and hashed n-gram embeddings) and `llama-nsa` (Llama with Native Sparse
-  Attention, whose golden is a re-implementation's output and not a run of the reference;
-  `docs/anchors.md`, "C14 llama-nsa"). Each family ships with its own HF anchor
+  Attention, whose golden is a re-implementation's output that a run of the reference's
+  `naive.py` reproduces; `docs/anchors.md`, "C14 llama-nsa"). Each family ships with its own HF anchor
   golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
