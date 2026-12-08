@@ -175,11 +175,19 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		lmHead = contigMatrix(v)
 	}
 
+	var embedNorm []float64
+	if cfg.EmbedNorm {
+		if embedNorm, err = readTensor(store, basePfx+"embed_norm.weight", cfg.HiddenSize); err != nil {
+			return nil, err
+		}
+	}
+
 	return &Model{
 		cfg:           cfg,
 		basePfx:       basePfx,
 		store:         store,
 		embedTokens:   embed,
+		embedNorm:     embedNorm,
 		posEmbed:      posEmbed,
 		layers:        layers,
 		finalNorm:     finalNorm,
@@ -310,7 +318,26 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 			return err
 		}
 	case config.NormSandwich:
-		if cfg.ModelType == "glm_ocr" || cfg.ModelType == "glm4" {
+		if cfg.ModelType == "olmicro" {
+			// Olmicro 4-norm sandwich, on linear_attention and full_attention layers
+			// alike (OlmicroLinearAttentionDecoderLayer, OlmicroAttentionDecoderLayer):
+			//   attnPreNorm  = input_layernorm            (before linear_attn / self_attn)
+			//   attnPostNorm = post_attention_layernorm   (after it, before residual add)
+			//   mlpPreNorm   = ffn_layernorm              (after attn residual add, before mlp)
+			//   mlpPostNorm  = post_feedforward_layernorm (after mlp, before residual add)
+			if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.attnPostNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.mlpPreNorm, err = readTensor(store, pfx+"ffn_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.mlpPostNorm, err = readTensor(store, pfx+"post_feedforward_layernorm.weight", cfg.HiddenSize); err != nil {
+				return err
+			}
+		} else if cfg.ModelType == "glm_ocr" || cfg.ModelType == "glm4" {
 			// GLM-OCR and GLM-4 4-norm sandwich (GlmOcrTextDecoderLayer, Glm4DecoderLayer):
 			//   attnPreNorm  = input_layernorm          (before self_attn)
 			//   attnPostNorm = post_self_attn_layernorm (after self_attn, before residual add)
@@ -445,6 +472,18 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 		default:
 			return fmt.Errorf("tensor %q: shape %v != expected [%d %d] (per-head) or [%d %d] (per-element)", gName, meta.Shape, nHeads, cfg.HiddenSize, qDim, cfg.HiddenSize)
 		}
+	}
+
+	if cfg.AttnOutputGate && cfg.ModelType == "olmicro" && !lc.IsDeltaNet {
+		// OlmicroAttention.attn_gate: a bias-free [heads*head_dim, hidden] projection
+		// of the attention input, one sigmoid gate per element of the head outputs.
+		gv, err := viewTensor(store, pfx+"self_attn.attn_gate.weight", qDim, cfg.HiddenSize)
+		if err != nil {
+			return err
+		}
+		l.attnGateWeight = contigMatrix(gv)
+		l.attnGateAct = cfg.AttnGateAct
+		l.attnGatePerElement = true
 	}
 
 	if cfg.ParallelMoEDense {

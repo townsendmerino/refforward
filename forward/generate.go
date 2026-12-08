@@ -172,6 +172,11 @@ func (m *Model) embedWithPatches(inputIDs []int, patches []EmbedPatch) ([][]floa
 	if len(inputIDs) == 0 {
 		return nil, fmt.Errorf("inputIDs must be non-empty")
 	}
+	if m.embedNorm != nil && len(patches) > 0 {
+		// Olmicro scales and normalizes inputs_embeds like token embeddings; a
+		// patch written over the normalized rows would skip both.
+		return nil, fmt.Errorf("embed patches are not implemented for %s", m.cfg.ModelType)
+	}
 	x, err := m.embed(inputIDs)
 	if err != nil {
 		return nil, err

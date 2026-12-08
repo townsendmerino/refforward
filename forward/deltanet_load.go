@@ -1,5 +1,5 @@
 // Checkpoint loaders for Gated DeltaNet linear-attention layers across
-// qwen3_next, qwen3_5, qwen3_5_moe, and olmo_hybrid. Each family's tensor
+// qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid, and olmicro. Each family's tensor
 // layout maps onto the uniform gatedDeltaNetLayer struct evaluated in
 // forward/deltanet.go.
 
@@ -20,7 +20,8 @@ func loadDeltaNetLayer(cfg config.Llama, store *safetensors.Store, pfx string) (
 		return loadQwen3NextDeltaNet(cfg, store, pfx+"linear_attn.")
 	case "qwen3_5", "qwen3_5_moe":
 		return loadQwen35DeltaNet(cfg, store, pfx+"linear_attn.")
-	case "olmo_hybrid":
+	case "olmo_hybrid", "olmicro":
+		// OlmicroGatedDeltaNet has OlmoHybridGatedDeltaNet's tensors and recurrence.
 		return loadOlmoHybridDeltaNet(cfg, store, pfx+"linear_attn.")
 	default:
 		return nil, fmt.Errorf("gated DeltaNet loader is not implemented for %q", cfg.ModelType)

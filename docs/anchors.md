@@ -384,6 +384,73 @@ Not reached by the golden, by that comparison or by any test: RoPE types other t
 restart), padding masks and the reference's KV and convolution caches (refforward runs one unpadded sequence in full), the
 class-default window of 256 on a prompt long enough for it to bind, `lfm3_vl`, and any released LFM3 checkpoint.
 
+### C14 olmicro
+
+`olmicro` is a hybrid of Gated DeltaNet layers and gated full-attention layers with no position encoding. It is not in
+transformers: the reference is the upstream modeling code of `allenai/olmicro-275m-base`. The fixture and golden were copied
+here unchanged (`forward/c14_test.go`, bar 1e-5).
+
+| golden in `testdata/` (+ fixture) | goinfer commit | reference recorded in goinfer | refforward max abs diff |
+|---|---|---|---|
+| `olmicro_tiny_text_golden.json` (+ `olmicro-tiny/`) | `e99a5943f` | transformers 5.16.1 float32, `modeling_olmicro.py` of `allenai/olmicro-275m-base`, tiny random | 1.632e-6 |
+
+Argmax and the 6-token continuation match. The residual is float32-sized, as the golden is float32.
+
+**What stands behind it.** The golden's note names the upstream modeling code. refforward's implementation was written from
+the copy of `modeling_olmicro.py` and `configuration_olmicro.py` kept by the session that wrote the golden (sha256
+`52ca5783…` and `c02d1b5b…`; not checked against the published repository), and its Gated DeltaNet is the one `olmo_hybrid`
+already had. On 2026-12-08 that copy was run once, outside the test suite, under transformers 5.16.1 and torch 2.14.0, in
+float64 with its float32 casts raised, on random 5-layer models built from a config naming only the sizes and from that
+config plus one option or combination at a time. Of 91 variants, 68 agree with refforward to 7.9e-15 on the last-token
+logits: the sizes-only config (every class default: `head_dim` 128, 8 KV heads, the linear heads and widths derived from
+those, `embed_scale` = sqrt(`hidden_size`), the `i % 5 == 4` layer pattern); the attention gate, `linear_allow_neg_eigval`,
+`attention_bias` and the tied head each both ways; `embed_scale` and `embedding_norm_eps`; `rms_norm_eps`; `head_dim` 6 and
+16; 1, 2 and 4 KV heads; 4 heads; linear key and value head counts and widths, including more value heads than key heads and
+a value width that is not twice the key width; kernels 1 to 16; other `A_log` and `dt` initializer ranges; layer orders other
+than the default; 2 to 12 layers; prompts of 1, 2, 3, 5 and 40 tokens; and `rope_parameters` at three values, which changes
+nothing. 8 are options refforward refuses by name that the reference runs (`use_head_qk_norm=false` with one head, an odd
+`head_dim`, a layer type other than `linear_attention` or `full_attention`, `rope_theta`, `partial_rotary_factor`,
+`sliding_window`, another activation). 15 the reference cannot build or run: `use_head_qk_norm=false` with more than one
+head, head counts that do not divide, linear value heads that are not a multiple of the key heads, a stack with no linear
+layer or no attention layer, a `layer_types` of the wrong length, nulls on the keys the class types as plain values, and a
+`yarn` `rope_parameters` without `original_max_position_embeddings`. The comparison found nothing to fix. The reference ran its chunked torch form of the
+delta rule (the optional flash-linear-attention kernels are not installed); the fixture itself was not re-run through the
+reference.
+
+The fixture has 4 linear layers then 1 full layer, 4 heads with 4 KV heads and `head_dim` 16 (so `heads * head_dim` equals
+`hidden_size`), 2 linear key heads and 2 value heads of width 16 and 32, kernel 4, the attention gate on,
+`linear_allow_neg_eigval` on, no attention bias, an untied head, and `embed_scale` 8 = sqrt(`hidden_size`).
+
+**Inside the test suite.** `forward/c14_olmicro_synth_test.go` restates the forward from the same source
+with no shared helper, and the two agree to 6e-14 on random checkpoints covering what the fixture leaves out: the gate off,
+`linear_allow_neg_eigval` off, `attention_bias` on (with and without the gate), more linear value heads than key heads, fewer
+KV heads than heads, `heads * head_dim` different from `hidden_size`, a value width that is not twice the key width, kernel
+3, a tied head, layer orders other than the fixture's, and a config naming only its sizes (every class default: `head_dim`
+128, 8 KV heads, linear heads and widths derived from those, `embed_scale` = sqrt(`hidden_size`), the `i % 5 == 4` layer
+pattern). `config/olmicro_test.go` pins those defaults as read from the config class. This shows the two formulations are
+the same math; both rest on one reading of the source, and the run above is what checks that reading.
+`embed_scale` is nearly inert: the RMSNorm that follows divides it back out except through `embedding_norm_eps`, so the
+tests pair a non-default scale with a large epsilon.
+
+**Where the source left a choice.**
+
+- `use_head_qk_norm=false` builds the QK norms over the whole projection but still applies them after the per-head reshape,
+  which cannot broadcast with more than one head. refforward refuses it.
+- The model sends every layer type other than `linear_attention` to the attention layer. refforward accepts only
+  `full_attention` for those.
+- Fewer linear value heads than key heads has no path in the source. refforward requires a positive multiple.
+- `rope_parameters` is never read (the config class skips its standardization and the model builds no rotary embedding), so
+  refforward ignores it, and refuses `rope_theta`, `rope_scaling` and `partial_rotary_factor`, which the class does not have.
+- Null on a key the class types as a plain `int`, `float` or `bool` (`head_dim`, `num_key_value_heads`,
+  `embedding_norm_eps`, `use_attention_gate`, `use_head_qk_norm`) is refused.
+
+Also refused by name: `hidden_act` other than `silu`, an odd `head_dim`, `sliding_window`, `full_attention_interval`, and
+external embedding patches (the reference scales and normalizes `inputs_embeds`; refforward's patches would skip both).
+
+Not reached by anything: the released checkpoint, padding masks, and the reference's cached single-token path and optional
+flash-linear-attention kernels. For a whole prompt the reference uses a chunked form of the delta rule; refforward runs the
+recurrence one position at a time, which the golden and the comparison above show agree.
+
 ### Code the anchors do not reach
 
 A mutation check of the new vision, heads and Kimi Delta Attention code (flip one operator per line, run the tests) left these

@@ -1,5 +1,5 @@
 // Config resolution and validation for C8 Gated DeltaNet hybrid decoders
-// (qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid).
+// (qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid, olmicro).
 
 package config
 
@@ -28,7 +28,7 @@ func (d DeltaNetConfig) Enabled() bool {
 
 func isDeltaNetModelType(modelType string) bool {
 	switch modelType {
-	case "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid":
+	case "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid", "olmicro":
 		return true
 	default:
 		return false
@@ -41,8 +41,11 @@ func resolveDeltaNetFields(raw *rawLlamaConfig, rmsEps float64) (DeltaNetConfig,
 	if !isDeltaNetModelType(raw.ModelType) {
 		return DeltaNetConfig{}, rejectDeltaNetOnlyFields(raw)
 	}
+	if raw.ModelType == "olmicro" {
+		return resolveOlmicroDeltaNetFields(raw)
+	}
 	if raw.ModelType != "olmo_hybrid" && raw.LinearAllowNegEigval != nil {
-		return DeltaNetConfig{}, fmt.Errorf("linear_allow_neg_eigval is only implemented for olmo_hybrid, not %q", raw.ModelType)
+		return DeltaNetConfig{}, fmt.Errorf("linear_allow_neg_eigval is only implemented for olmo_hybrid and olmicro, not %q", raw.ModelType)
 	}
 	if raw.ModelType == "olmo_hybrid" {
 		return resolveOlmoHybridDeltaNetFields(raw)
@@ -319,7 +322,7 @@ func rejectDeltaNetOnlyFields(raw *rawLlamaConfig) error {
 	case raw.LinearNumValueHeads != nil:
 		return fmt.Errorf("linear_num_value_heads is only implemented for Gated DeltaNet families, not %q", raw.ModelType)
 	case raw.LinearAllowNegEigval != nil:
-		return fmt.Errorf("linear_allow_neg_eigval is only implemented for olmo_hybrid, not %q", raw.ModelType)
+		return fmt.Errorf("linear_allow_neg_eigval is only implemented for olmo_hybrid and olmicro, not %q", raw.ModelType)
 	default:
 		return nil
 	}

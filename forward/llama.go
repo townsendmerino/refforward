@@ -27,10 +27,12 @@
 // decoders arcee, seed_oss, ernie4_5, helium, glm, glm4, stablelm, olmo, olmo2,
 // exaone4, hunyuan_v1_dense, starcoder2, gpt_bigcode, qwen (Qwen 1), and
 // aion_instruct (c12_load.go), the sparse MoE decoders granitemoe, olmoe,
-// dots1, and hunyuan_v1_moe, and the three-layer-type hybrid lfm3 (lfm3.go:
+// dots1, and hunyuan_v1_moe, the three-layer-type hybrid lfm3 (lfm3.go:
 // lfm2's short convolution, with full and sliding attention under per-head QK
 // norm, zero-tail partial RoPE per layer type, a per-head sigmoid output gate,
-// and optional sandwich norms). Family
+// and optional sandwich norms), and olmicro (NoPE Gated DeltaNet + gated
+// attention, 4-norm sandwich on every layer, scaled and RMS-normalized
+// embeddings). Family
 // differences map onto shared, named mechanisms on llamaLayer: fused, grouped,
 // or zero-copy transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr,
 // gpt2, llama4), learned absolute position embeddings (gpt2), sqrt(hidden)
@@ -163,6 +165,7 @@ type Model struct {
 	basePfx       string
 	store         *safetensors.Store
 	embedTokens   safetensors.View
+	embedNorm     []float64        // RMSNorm weight on the scaled token embeddings (olmicro embed_norm)
 	posEmbed      safetensors.View // learned absolute position embeddings (GPT-2 wpe)
 	ple           *gemmaPLEModel   // optional Gemma 4 model-level PLE weights
 	layers        []llamaLayer
@@ -455,8 +458,9 @@ func (m *Model) addLearnedPosEmbed(x [][]float64, positions [][3]int) error {
 	return nil
 }
 
-// embed looks up each token's embedding row, decoding only the rows used, and
-// applies EmbeddingMultiplier.
+// embed looks up each token's embedding row, decoding only the rows used,
+// applies EmbeddingMultiplier, and then the embedding RMSNorm when the family
+// has one (olmicro: embed_norm(embed_tokens(ids) * embed_scale)).
 func (m *Model) embed(inputIDs []int) ([][]float64, error) {
 	hSize := m.cfg.HiddenSize
 	x := make([][]float64, len(inputIDs))
@@ -470,6 +474,9 @@ func (m *Model) embed(inputIDs []int) ([][]float64, error) {
 		}
 		for i := range row {
 			row[i] *= m.cfg.EmbeddingMultiplier
+		}
+		if m.embedNorm != nil {
+			row = rmsNorm(row, m.embedNorm, m.cfg.EmbedNormEps)
 		}
 		x[pos] = row
 	}

@@ -187,7 +187,8 @@ type LayerConfig struct {
 // MLA decoders deepseek_v2, deepseek_v3, kimi_k2, hybrid short-convolution
 // decoder lfm2, Mamba-2 hybrids granitemoehybrid and nemotron_h, Gated DeltaNet hybrids, bailing_hybrid,
 // the C12 dense decoders listed in c12.go, the C13 sparse MoE decoders listed in c13.go,
-// and the short-convolution / full / sliding attention hybrid lfm3 in lfm3.go).
+// the short-convolution / full / sliding attention hybrid lfm3 in lfm3.go,
+// and the C14 NoPE DeltaNet hybrid olmicro in olmicro.go).
 type Llama struct {
 	ModelType             string
 	VocabSize             int
@@ -206,7 +207,7 @@ type Llama struct {
 	TieWordEmbeddings     bool
 	AttentionBias         bool
 	HiddenAct             Activation
-	AttnOutputGate        bool        // attention output gate (Spark 2.5 sigmoid, Laguna softplus, Qwen3-Next fused sigmoid)
+	AttnOutputGate        bool        // attention output gate (Spark 2.5 sigmoid, Laguna softplus, Qwen3-Next fused sigmoid, olmicro per-element sigmoid)
 	AttnGateAct           AttnGateAct // activation for attention output gate (AttnGateNone when AttnOutputGate is false)
 	AttnGateFusedInQ      bool        // per-element sigmoid gate interleaved with Q inside q_proj ([2*qDim, hidden])
 	AttentionSinks        bool        // per-head learned softmax sink logits (Flint)
@@ -218,6 +219,8 @@ type Llama struct {
 	// The forward applies these scalars uniformly. Non-granite families get 1.0
 	// (and 1/sqrt(HeadDim) attention scale); non-cohere families get LogitScale 1.0.
 	EmbeddingMultiplier float64 // scales token embeddings before the first layer
+	EmbedNorm           bool    // RMSNorm on the scaled token embeddings (olmicro embed_norm)
+	EmbedNormEps        float64 // its epsilon (embedding_norm_eps); 0 when EmbedNorm is false
 	AttentionScale      float64 // multiplies q·k before the softmax
 	ResidualMultiplier  float64 // scales each attention and MLP output before its residual add
 	LogitsScaling       float64 // divides the final logits (Granite)
@@ -281,9 +284,9 @@ func Parse(data []byte) (Llama, error) {
 		"arcee", "seed_oss", "ernie4_5", "helium", "glm", "glm4", "stablelm", "olmo", "olmo2",
 		"exaone4", "hunyuan_v1_dense", "starcoder2", "gpt_bigcode", "qwen", "aion_instruct",
 		"granitemoe", "olmoe", "dots1", "hunyuan_v1_moe",
-		"lfm3":
+		"lfm3", "olmicro":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h, qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid, bailing_hybrid, qwen3_asr, voxtral, arcee, seed_oss, ernie4_5, helium, glm, glm4, stablelm, olmo, olmo2, exaone4, hunyuan_v1_dense, starcoder2, gpt_bigcode, qwen, aion_instruct, granitemoe, olmoe, dots1, hunyuan_v1_moe, lfm3)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h, qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid, bailing_hybrid, qwen3_asr, voxtral, arcee, seed_oss, ernie4_5, helium, glm, glm4, stablelm, olmo, olmo2, exaone4, hunyuan_v1_dense, starcoder2, gpt_bigcode, qwen, aion_instruct, granitemoe, olmoe, dots1, hunyuan_v1_moe, lfm3, olmicro)", raw.ModelType)
 	}
 
 	c12, err := normalizeC12Raw(data, &raw)
@@ -294,6 +297,10 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, err
 	}
 	lfm3, err := normalizeLFM3Raw(data, &raw)
+	if err != nil {
+		return Llama{}, err
+	}
+	olmicro, err := resolveOlmicroFields(data, &raw)
 	if err != nil {
 		return Llama{}, err
 	}
@@ -336,6 +343,10 @@ func Parse(data []byte) (Llama, error) {
 	attnOutputGate, attnGateAct, err := resolveAttnOutputGate(&raw)
 	if err != nil {
 		return Llama{}, err
+	}
+	if raw.ModelType == "olmicro" && olmicro.attnGate {
+		// OlmicroAttention: sigmoid(attn_gate(x)) per element of the head outputs.
+		attnOutputGate, attnGateAct = true, AttnGateSigmoid
 	}
 	if raw.MLPBias && raw.ModelType != "nemotron_h" {
 		return Llama{}, fmt.Errorf("mlp_bias=true is not implemented")
@@ -487,6 +498,9 @@ func Parse(data []byte) (Llama, error) {
 			attnScale = gemmaRes.attnScale
 		}
 	}
+	if raw.ModelType == "olmicro" {
+		embMul = olmicro.embedScale
+	}
 	if attnScale == 0 {
 		attnScale = 1.0 / math.Sqrt(float64(headDim))
 	}
@@ -537,7 +551,7 @@ func Parse(data []byte) (Llama, error) {
 	switch raw.ModelType {
 	case "olmo3", "olmo2", "exaone4":
 		normPlacement = NormPostOnly
-	case "glm_ocr", "glm4", "gemma2", "gemma3", "gemma4":
+	case "glm_ocr", "glm4", "gemma2", "gemma3", "gemma4", "olmicro":
 		normPlacement = NormSandwich
 	case "cohere", "cohere2":
 		normPlacement = NormParallel
@@ -556,7 +570,7 @@ func Parse(data []byte) (Llama, error) {
 	qkNorm := QKNormNone
 	switch raw.ModelType {
 	case "qwen3", "qwen3_vl", "qwen3_vl_moe", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4", "lfm2", "qwen3_next", "qwen3_5", "qwen3_5_moe", "qwen3_asr",
-		"exaone4", "aion_instruct", "dots1", "lfm3":
+		"exaone4", "aion_instruct", "dots1", "lfm3", "olmicro":
 		qkNorm = QKNormPerHead
 	case "olmo3", "olmo_hybrid", "olmo2", "olmoe":
 		qkNorm = QKNormWhole
@@ -599,6 +613,8 @@ func Parse(data []byte) (Llama, error) {
 		MLPBias:                 mlpBias,
 		SingleOpLayers:          raw.ModelType == "nemotron_h",
 		EmbeddingMultiplier:     embMul,
+		EmbedNorm:               raw.ModelType == "olmicro",
+		EmbedNormEps:            olmicro.embedNormEps,
 		AttentionScale:          attnScale,
 		ResidualMultiplier:      residMul,
 		LogitsScaling:           logitsScale,
