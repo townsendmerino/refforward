@@ -173,6 +173,14 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 		raw.ModelType = strings.TrimSuffix(raw.ModelType, "_text")
 		return raw, nil
 
+	case "qwen4_moe_text":
+		// Qwen4MoeTextConfig resolves in qwen4.go from the config bytes; only the
+		// family name is needed here.
+		return rawLlamaConfig{ModelType: "qwen4_moe"}, nil
+
+	case "qwen4_moe":
+		return rawLlamaConfig{}, fmt.Errorf("the qwen4_moe multimodal wrapper config is not implemented (only its text decoder, model_type \"qwen4_moe_text\")")
+
 	default:
 		var raw rawLlamaConfig
 		if err := json.Unmarshal(data, &raw); err != nil {

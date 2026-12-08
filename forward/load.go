@@ -47,6 +47,9 @@ func (m *Model) Close() error {
 // loadFromStore builds a Model from an open store, checking every tensor's shape
 // against cfg. On error the caller still owns store and must close it.
 func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
+	if cfg.Qwen4.Enabled() {
+		return loadQwen4Model(cfg, store)
+	}
 	basePfx, embedName, normName, lmHeadName := textTensorNames(cfg.ModelType, store)
 
 	embed, err := viewTensor(store, embedName, cfg.VocabSize, cfg.HiddenSize)

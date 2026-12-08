@@ -514,6 +514,103 @@ anything. Refused by name, having nothing behind them: `attention_bias`, `rope_s
 than `sparse` (the modeling code stores the key and never reads it), and bidirectional spans. Not implemented: per-token
 `block_counts` tensors, variable-length batches (`cu_seqlens`) and the key/value cache path.
 
+### C14 qwen4_moe
+
+`qwen4_moe` is the text decoder of Qwen4-Exp (config `model_type` `qwen4_moe_text`): a Gated DeltaNet and attention hybrid
+with a sparse MoE in every layer, in which the residual is `hc_count` parallel streams read and written through low-rank
+gates (no pre-norms and no final norm), the attention layers read only the key blocks a per-layer indexer selects, and chosen
+layers add an embedding of the hashed n-grams ending at each token. It is not in transformers 5.16.1. The fixture and golden
+were copied here unchanged (`forward/qwen4_test.go`, bar 1e-5).
+
+| golden in `testdata/` (+ fixture) | goinfer commit | reference recorded in goinfer | refforward max abs diff | float64 re-run |
+|---|---|---|---|---|
+| `qwen4_moe_tiny_text_golden.json` (+ `qwen4-moe-tiny/`) | `56480f9ab` | tiny-random `Qwen4MoeForCausalLM` (transformers main `modeling_qwen4_moe.py`, f32) | 1.749e-7 | 1.749e-7 |
+
+Argmax and the 6-token continuation match. The residual is float32-sized, as the golden is float32: the same reference
+re-run in float64 is as far from the golden as refforward is (last column), and refforward agrees with that float64 run
+to 4.4e-16. Re-run in float32 as written, the reference is 1.788e-7 from its own golden.
+
+**What stands behind it.** refforward's implementation was written from the copies of `modeling_qwen4_moe.py` and
+`configuration_qwen4_moe.py` kept by the session that wrote the golden (sha256 `cdee6b7d…` and `5d714f2a…`, with the
+`cache_utils.py` `ecba41a1…` and `masking_utils.py` `895d12a9…` they need from transformers main; not checked against the
+published repository). Its Gated DeltaNet and sparse MoE are the ones `qwen3_5` already had. On 2026-12-08 those copies
+were run once, outside the test suite, under transformers 5.16.1 and torch 2.14.0, in float64 with their float32 casts
+raised: first on the committed fixture (above), then on random 4-layer models built from a config naming only the sizes
+and from a small config plus one option or combination at a time. Of 105 variants, 101 agree with refforward to 2.3e-14
+on the last-token logits (9.1e-15 of the largest logit):
+
+- the sizes-only config, alone and with one n-gram layer: every class default (the `(i+1) % 4` layer pattern, `head_dim`
+  256 with 2 KV heads, 512 experts with top-10, `hc_count` 4 and `hc_lowrank` 320, a 4-head indexer of width 256 with
+  budget 2048 and ratio 4, 16 linear key heads and 32 value heads of width 128, `heads_per_ngram` 8 and a divisor of 128);
+- layer types: all linear, all indexed, alternating, the `full_attention` alias, `full_attention_interval` 1 and 2, and
+  9 layers under the default pattern;
+- `hc_count` 2, 3 and 5, and `hc_lowrank` 3 and 40;
+- n-gram layers: `ple_layer_ids` naming one layer, several, all four, unsorted and with a duplicate; `ple_embed_dim` below
+  and above `hidden_size`; `ple_conv_kernel_size` 1, 2 and 6; `ngram_size` 2, 4 and 5; `heads_per_ngram` 1 and 8;
+  `ngram_vocab_size_base` 1, 5 and 5000; `make_ngram_vocab_size_divisible_by` 1 and 128; `seed` 0, 7, -5 and 2^62;
+  `eos_token_id` 0 and as a list; a vocabulary of 1000; prompts of 1, 2 and 70 tokens, with the context-resetting eos
+  planted alone, doubled, first and next to last;
+- the indexer: budgets 4, 8, 16 and 2048 at ratio 4, and ratios 1, 2, 3 and 8; 1, 2 and 7 heads; widths 8 and 40; prompts of
+  3, 4, 8, 12, 13 and 70 tokens. In 93 of the 105 variants the prompt is long enough that the budget drops blocks;
+- attention: 1 and 4 KV heads, `head_dim` 8 and 32, 6 heads, `partial_rotary_factor` 0.25, 1 and absent, `rope_theta` 100,
+  no `rope_parameters`, and both values given as top-level keys;
+- linear attention: `output_gate_type` `sigmoid` and `silu`, value heads equal to and three times the key heads, one key
+  head, key and value widths that differ, kernels 1, 2 and 7, a 150-token prompt;
+- the MoE: top-k 1, 3 and all, one expert, `norm_topk_prob` off at two top-k values, and expert and shared-expert widths 8
+  and 80;
+- `rms_norm_eps`, a tied head, `max_position_embeddings` below the prompt length (it changes nothing), and one model
+  combining several of the above on 41 tokens.
+
+In 97 of those 101 the reference's cached decode also runs, and there its cached logits equal its uncached ones exactly and
+its 6-token greedy continuation, decoded one token at a time through its cache, equals refforward's, which re-runs the
+whole sequence for every token. In the other 4 the reference's cached path fails by itself (a stack with no indexed layer,
+and `ple_conv_kernel_size` 1); only the uncached logits were compared. 3 variants are options refforward refuses by name
+that the reference runs: `attention_bias=true`, a `hidden_act` other than `silu`, and `num_mtp_layers`. The comparison found
+nothing to fix in refforward.
+
+The remaining variant is a tie. The indexer keeps the best-scoring key blocks with `torch.topk`, whose choice among equal
+scores is implementation-defined. Scores are sums of `relu` terms, so with one indexer head whole runs of blocks score
+exactly zero: on a 70-token prompt through four indexed layers, 62 selections had equal scores at the boundary, and stock
+`torch.topk` ended 0.58 from refforward. refforward takes the lower block index, which is the rule of the reference's own
+`select_topk_indices(deterministic=True)` (not the path its forward takes); under that rule the same model agrees to
+1.8e-15. Two further models built to tie (one head in a mixed stack, two heads at ratio 2) had 12 and 2 such selections
+and agreed under stock `torch.topk`.
+
+The fixture has three linear layers then one indexed layer, 4 heads with 2 KV heads and `head_dim` 32 (twice
+`hidden_size` in total), `partial_rotary_factor` 0.25, `hc_count` 4 with `hc_lowrank` 16, 4 experts with top-2, the
+`sigmoid` output gate, an n-gram layer on the second layer (`ngram_size` 3, so bigrams and trigrams, with 2 heads each
+and head vocabularies 67, 71, 73 and 79), and an indexer of 4 heads with budget 8 and ratio 4. Its 14-token prompt has the
+eos at index 6, so the n-gram context is reset once, and the budget drops a block from 12 tokens on
+(`TestQwen4FixtureSelectionBinds`).
+
+**Prefix dependence.** The golden's continuation was decoded through the reference's cache, and refforward re-runs each
+prefix. Nothing a position computes depends on later tokens: a query reads the best-scoring of the blocks completed at
+or before it and the tokens of its own unfinished block, the n-gram hash reads the token and its `ngram_size - 1`
+predecessors, and the n-gram convolution is causal. `TestQwen4DependsOnPrefixOnly` holds row `n-1` of a full-sequence
+forward bit-identical to the forward of the `n`-token prefix over the prompt and continuation.
+
+**Inside the test suite.** `forward/qwen4_synth_test.go` checks each new mechanism on inputs small enough to follow by
+hand: SplitMix64 and the per-layer multipliers (against `math/big`), the prime head vocabularies and their padding, the
+n-gram ids with the eos shift, the hyper-connection read and write gates, the grouped add-one RMS norm, the dilated causal
+convolution, the n-gram layer end to end, the block scores, the selection (by cases, and against a step-by-step
+transcription of the reference's `select_compression_indices`), indexed attention against the shared causal attention when
+the budget covers the prompt and against a dense masked form when it does not, and the two DeltaNet output gates.
+`forward/qwen4_test.go` holds the hash parameters refforward derives equal to the buffers the fixture stores, and covers
+the stored-buffer path, the loaded indexed layer against the shared causal attention, and the refusals below. A mutation
+check of the new files (`config/qwen4.go`, `forward/qwen4*.go`: one operator flipped per line, 201 mutants) left six
+unnoticed. Five are now caught by tests added for them (ids missing for an n-gram layer, the layer-progress count, the
+loaded layer's RoPE flag, the n-gram head count `ple_embed_dim` must be a multiple of, and the resolved output-gate flag);
+the sixth is equivalent (a longer eos padding before the prompt, which nothing reads).
+
+**Not reached.** A released checkpoint: none was loaded. The config class documents a checkpoint layout that stores each
+n-gram table in `split_ngram_parts` shards, concatenated at load by code that is not among the kept files, so refforward
+reads only the single in-memory table (`…ple_embedding.ngram_embedding.weight`) and refuses a checkpoint without it by
+name. The default `ngram_vocab_size_base` of 20,000,000 is checked as a parsed default only; no table that size was
+built. The multimodal wrapper (`model_type` `qwen4_moe`), its towers, embedding patches and
+positions whose three M-RoPE streams differ are refused. So are the MTP layers, `attention_bias=true` and a `hidden_act`
+other than `silu`, which the reference runs. Tied block scores agree with the reference only under its deterministic
+rule, as above.
+
 ### Code the anchors do not reach
 
 A mutation check of the new vision, heads and Kimi Delta Attention code (flip one operator per line, run the tests) left these

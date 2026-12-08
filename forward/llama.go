@@ -32,8 +32,10 @@
 // norm, zero-tail partial RoPE per layer type, a per-head sigmoid output gate,
 // and optional sandwich norms), olmicro (NoPE Gated DeltaNet + gated
 // attention, 4-norm sandwich on every layer, scaled and RMS-normalized
-// embeddings), and llama-nsa (Llama with Native Sparse Attention: gated
-// compressed, selected and sliding-window branches, nsa.go). Family
+// embeddings), llama-nsa (Llama with Native Sparse Attention: gated
+// compressed, selected and sliding-window branches, nsa.go), and qwen4_moe
+// (qwen4.go: hyper-connection residual streams, indexed attention, hashed
+// n-gram per-layer embeddings). Family
 // differences map onto shared, named mechanisms on llamaLayer: fused, grouped,
 // or zero-copy transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr,
 // gpt2, llama4), learned absolute position embeddings (gpt2), sqrt(hidden)
@@ -143,6 +145,7 @@ type llamaLayer struct {
 	layerScalar        float64             // Gemma 4 per-layer output multiplier
 	kda                *kdaLayer           // non-nil on C8 bailing_hybrid KDA layers
 	nsaGateWeight      weightMatrix        // llama-nsa g_proj ([3*heads, hidden]): compressed, selected, sliding gate per head
+	qwen4              *qwen4Layer         // non-nil on every qwen4_moe layer (hyper-connections, PLE, indexer)
 
 	numHeads         int                // per-layer query head count (Laguna supports varying head counts)
 	numKVHeads       int                // per-layer KV head count (Gemma 4 global layers)
@@ -174,7 +177,8 @@ type Model struct {
 	finalNorm     []float64
 	finalNormBias []float64 // optional final LayerNorm bias (GPT-2 ln_f)
 	lmHead        weightMatrix
-	closed        bool // weight views point into unmapped memory once set
+	qwen4Mixer    *qwen4HyperConnection // qwen4_moe final stream mixer, in place of a final norm
+	closed        bool                  // weight views point into unmapped memory once set
 }
 
 // Config returns the resolved model configuration.
@@ -291,6 +295,9 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 	}
 	if len(positions) != seqLen {
 		return nil, fmt.Errorf("positions length (%d) != sequence length (%d)", len(positions), seqLen)
+	}
+	if m.qwen4Mixer != nil {
+		return m.forwardQwen4(x, inputIDs, positions, bidirSpans, patches, step, totalSteps, start, onProgress)
 	}
 	if m.cfg.LearnedPosEmbed {
 		if err := m.addLearnedPosEmbed(x, positions); err != nil {
@@ -426,7 +433,10 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 // projectLogits applies the final norm, LM head projection, optional logit
 // scaling, and optional final logit softcap to a single hidden vector.
 func (m *Model) projectLogits(h []float64) []float64 {
-	finalHidden := m.applyNorm(h, m.finalNorm, m.finalNormBias)
+	finalHidden := h // qwen4_moe: the final mixer's output goes straight to the LM head
+	if m.qwen4Mixer == nil {
+		finalHidden = m.applyNorm(h, m.finalNorm, m.finalNormBias)
+	}
 	logits := linear(finalHidden, m.lmHead, nil, m.cfg.VocabSize, m.cfg.HiddenSize)
 	if m.cfg.LogitScale != 1.0 {
 		for i := range logits {
