@@ -26,16 +26,6 @@ type c12Fields struct {
 	ntkSeqLen int
 }
 
-func isC12ModelType(modelType string) bool {
-	switch modelType {
-	case "arcee", "seed_oss", "ernie4_5", "helium", "glm", "glm4", "stablelm", "olmo", "olmo2",
-		"exaone4", "hunyuan_v1_dense", "starcoder2", "gpt_bigcode", "qwen", "aion_instruct":
-		return true
-	default:
-		return false
-	}
-}
-
 // topLevelKey reports whether data, a JSON object, has key and whether its
 // value is null. Hugging Face gives some keys a non-null class default, so an
 // absent key and an explicit null resolve differently (EXAONE 4 and Aion

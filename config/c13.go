@@ -53,15 +53,6 @@ func (o *optIntOrInts) UnmarshalJSON(data []byte) error {
 
 func (o optIntOrInts) isSet() bool { return o.Val != nil || o.List != nil }
 
-func isC13ModelType(modelType string) bool {
-	switch modelType {
-	case "granitemoe", "olmoe", "dots1", "hunyuan_v1_moe":
-		return true
-	default:
-		return false
-	}
-}
-
 // normalizeC13Raw resolves the C13 keys that have no common raw field and
 // rejects their unimplemented options. It is a no-op for every other family.
 func normalizeC13Raw(data []byte, raw *rawLlamaConfig) error {

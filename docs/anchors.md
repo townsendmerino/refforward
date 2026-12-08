@@ -293,6 +293,11 @@ unnoticed: the sign of the padded-position embedding add and a normalizer sum in
 by the goldens), and the option-count range in `heads/jev.go`. Everything else flipped was caught: `vision/ops.go`, both projectors
 and `forward/kda.go` had no survivors, and the other survivors were `<` versus `<=` on lengths and ids.
 
+The same check of the C12 and C13 code (`config/c12.go`, `config/c13.go`, `forward/c12_load.go`: 145 mutants, 2026-12-08) left
+only equivalent mutants and error paths: the return for a config that is not a JSON object (Parse has already refused it), a
+redundant flag on a value that is set, and the error check on the last tensor read of two loaders. It also found two helper
+functions that nothing called, since deleted.
+
 ### Float32 goldens that exceed 1e-5
 
 Seven comparisons of tiny vision and audio goldens miss 1e-5 and have their own bars. For each, HF transformers 5.19.0 run in
