@@ -451,6 +451,69 @@ Not reached by anything: the released checkpoint, padding masks, and the referen
 flash-linear-attention kernels. For a whole prompt the reference uses a chunked form of the delta rule; refforward runs the
 recurrence one position at a time, which the golden and the comparison above show agree.
 
+### C14 llama-nsa
+
+Llama with Native Sparse Attention: Llama's block, config keys and tensor names around an attention that sums three gated
+causal branches (compressed blocks, top-k selected blocks, sliding window). One golden, committed in goinfer first and copied
+here unchanged (`forward/nsa_test.go`, bar 1e-12).
+
+| golden in `testdata/` (+ fixture) | goinfer commit | reference recorded in goinfer | refforward max abs diff |
+|---|---|---|---|
+| `llama_nsa_tiny_text_golden.json` (+ `llama-nsa-tiny/`) | `a2c595ec4` (weights repacked in `664911610`) | "float64 PyTorch reference matching fla-org/native-sparse-attention ops/naive.py" | 4.052e-15 |
+
+Argmax and all six continuation tokens match. `llama-nsa-tiny/model.safetensors` is goinfer's
+`decoder/testdata/llama_nsa_tiny.safetensors.gz` gunzipped, bytes unchanged. goinfer has no `config.json` for it:
+`llama-nsa-tiny/config.json` is derived, being the golden's own `config` object written out.
+
+**What stands behind it.** Not a run of the reference. The golden is the output of a PyTorch re-implementation of `naive.py`
+whose script was never committed and is lost. refforward's implementation was written from the public source, read and not run,
+and without reading goinfer's implementation:
+
+- the family's model and config classes, `modeling_llama_nsa.py` and `configuration_llama_nsa.py`, shipped as custom code with
+  the released checkpoint (Hugging Face Hub, `zen-E/NSA-1B`, revision `3dc3694d2f873820122b094276ae626a44f00a36`);
+- the op, `fla-org/native-sparse-attention` at commit `bd67af59b90afa34b25f61d2922e612d10dba3bd`:
+  `native_sparse_attention/ops/naive.py`, which `forward/nsa.go` follows, and the Triton kernel `parallel_nsa` in
+  `ops/parallel.py`, which the model calls. (The model's authors install that repository and overwrite `ops/parallel.py` with
+  a copy from `zhenyi4/ssa`, commit `0afede76`, that differs in an import path, a guard on the compressed gate and an extra
+  return value.)
+
+So agreement to 4e-15 shows that two independent readings of the same source agree. It does not show that either matches an
+execution of that source, and nothing here does: the kernel needs Triton and a GPU, and it asserts a query-to-key/value head
+ratio that is a multiple of 16, so it refuses the fixture (4 heads on 2) outright. Only `naive.py` accepts the golden's
+configuration.
+
+**Where the reference states the op twice and the two differ.** `naive.py` reads `block_counts` blocks; the kernel rounds the
+count up to a power of two and reads that many. refforward refuses a `block_counts` that is not a power of two. The kernel adds
+(selected + compressed) + sliding and `naive.py` (selected + sliding) + compressed; refforward uses `naive.py`'s order.
+`naive.py` computes in float32; refforward and the golden are float64.
+
+**Top-k ties.** `torch.topk` does not document the order of equal scores, and the kernel's bitonic sort was not traced.
+refforward takes the lower block index first. A tie changes what is read only when more blocks tie than there are picks left:
+with `block_counts` 1, a query in the second block before that block is complete scores the first block and its own block at
+exactly 1 each, and refforward then reads the first block (`TestNSATopKTieRule`). The golden has `block_counts` 2, where the
+same tie picks both.
+
+**What the golden does and does not pin**, measured by changing one line of `forward/nsa.go` at a time. Caught by the anchor
+(logits move by 0.9 or more): the causal mask of the compressed branch in three wrong forms, not forcing the query's own block,
+picking one block instead of two, reading later tokens of the own block, the window one token wider or narrower, any swap of
+the three gates, the key/value head of a query head, dropping the scale from either score, and dropping the compressed branch.
+Caught only by the continuation tokens, with the last-token logits unmoved: scoring a block by one query head of its group
+instead of the group's sum. Not caught at all, each held instead by a hand-checked synthetic test in `forward/nsa_test.go`: the
+tie order above, forcing the own block to 1 across the group and not 1 per head, a partial last block's mean dividing by the
+block size (an incomplete block's compressed key is never read), and marking later picks -1 (their tokens are masked anyway).
+Also not distinguished: the order in which picked blocks are summed, and scaling the query against scaling the score (the
+fixture's scale is 0.25, a power of two, so the two are the same number).
+
+**Not reached.** A prompt shorter than one block, a sequence with fewer blocks than `block_counts`, `window_size` 0,
+`block_counts` 1 and a group size of 1: synthetic tests only (`TestNSACausalPrefixes` also holds every prefix of a 17-token
+prompt bit-identical to the same position of the full run, under five settings). Group sizes above 2, the released
+checkpoint's 16 among them: nothing. A `head_dim` that is not a power of four, where the reference's `head_dim ** -0.5` and
+refforward's `1/sqrt(head_dim)` may differ in the last bit. The released
+checkpoint itself: its `config.json` parses (`TestParseLlamaNSAReleasedConfig`), but no forward of it has been compared with
+anything. Refused by name, having nothing behind them: `attention_bias`, `rope_scaling`, `mlp_bias`, an `inference_mode` other
+than `sparse` (the modeling code stores the key and never reads it), and bidirectional spans. Not implemented: per-token
+`block_counts` tensors, variable-length batches (`cu_seqlens`) and the key/value cache path.
+
 ### Code the anchors do not reach
 
 A mutation check of the new vision, heads and Kimi Delta Attention code (flip one operator per line, run the tests) left these

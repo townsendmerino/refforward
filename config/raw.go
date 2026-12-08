@@ -213,6 +213,11 @@ type rawLlamaConfig struct {
 	// C14 LFM3 field (the family otherwise reuses LFM2's norm_eps, conv_bias,
 	// conv_L_cache and tie_embedding).
 	UseSandwichNorm *bool `json:"use_sandwich_norm"`
+	// C14 Native Sparse Attention fields (llama-nsa).
+	BlockSize     *int    `json:"block_size"`
+	BlockCounts   *int    `json:"block_counts"`
+	WindowSize    *int    `json:"window_size"`
+	InferenceMode *string `json:"inference_mode"`
 }
 
 // optIntOrString is a config value that Hugging Face types as "int or str"

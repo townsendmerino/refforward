@@ -66,8 +66,10 @@ per architecture.
   decoders built the same way (`granitemoe`, `olmoe`, `dots1`, and `hunyuan_v1_moe` — done
   and anchored, likewise against goinfer's goldens), and the C14 families, each written from
   its upstream source and anchored on goinfer's one golden: `lfm3` (LFM2's short convolution
-  with full and sliding attention) and `olmicro` (a NoPE Gated DeltaNet and gated-attention
-  hybrid). Each family ships with its own HF anchor
+  with full and sliding attention), `olmicro` (a NoPE Gated DeltaNet and gated-attention
+  hybrid) and `llama-nsa` (Llama with Native Sparse Attention, whose golden is a
+  re-implementation's output and not a run of the reference; `docs/anchors.md`,
+  "C14 llama-nsa"). Each family ships with its own HF anchor
   golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and

@@ -485,6 +485,14 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 		l.attnGateAct = cfg.AttnGateAct
 		l.attnGatePerElement = true
 	}
+	if cfg.NSA.Enabled() {
+		// Native Sparse Attention: three branch gates per query head, no bias.
+		gv, err := viewTensor(store, pfx+"self_attn.g_proj.weight", 3*nHeads, cfg.HiddenSize)
+		if err != nil {
+			return err
+		}
+		l.nsaGateWeight = contigMatrix(gv)
+	}
 
 	if cfg.ParallelMoEDense {
 		if l.gemma4MoE, err = loadGemma4MoEBlock(cfg, store, pfx); err != nil {

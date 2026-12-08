@@ -188,7 +188,8 @@ type LayerConfig struct {
 // decoder lfm2, Mamba-2 hybrids granitemoehybrid and nemotron_h, Gated DeltaNet hybrids, bailing_hybrid,
 // the C12 dense decoders listed in c12.go, the C13 sparse MoE decoders listed in c13.go,
 // the short-convolution / full / sliding attention hybrid lfm3 in lfm3.go,
-// and the C14 NoPE DeltaNet hybrid olmicro in olmicro.go).
+// the C14 NoPE DeltaNet hybrid olmicro in olmicro.go,
+// and the Native Sparse Attention decoder llama-nsa of nsa.go).
 type Llama struct {
 	ModelType             string
 	VocabSize             int
@@ -248,6 +249,7 @@ type Llama struct {
 	Mamba2             Mamba2Config
 	DeltaNet           DeltaNetConfig
 	KDA                KDAConfig
+	NSA                NSAConfig // Native Sparse Attention (llama-nsa); zero when unused
 	Layers             []LayerConfig
 }
 
@@ -284,9 +286,9 @@ func Parse(data []byte) (Llama, error) {
 		"arcee", "seed_oss", "ernie4_5", "helium", "glm", "glm4", "stablelm", "olmo", "olmo2",
 		"exaone4", "hunyuan_v1_dense", "starcoder2", "gpt_bigcode", "qwen", "aion_instruct",
 		"granitemoe", "olmoe", "dots1", "hunyuan_v1_moe",
-		"lfm3", "olmicro":
+		"lfm3", "olmicro", "llama-nsa":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h, qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid, bailing_hybrid, qwen3_asr, voxtral, arcee, seed_oss, ernie4_5, helium, glm, glm4, stablelm, olmo, olmo2, exaone4, hunyuan_v1_dense, starcoder2, gpt_bigcode, qwen, aion_instruct, granitemoe, olmoe, dots1, hunyuan_v1_moe, lfm3, olmicro)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h, qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid, bailing_hybrid, qwen3_asr, voxtral, arcee, seed_oss, ernie4_5, helium, glm, glm4, stablelm, olmo, olmo2, exaone4, hunyuan_v1_dense, starcoder2, gpt_bigcode, qwen, aion_instruct, granitemoe, olmoe, dots1, hunyuan_v1_moe, lfm3, olmicro, llama-nsa)", raw.ModelType)
 	}
 
 	c12, err := normalizeC12Raw(data, &raw)
@@ -301,6 +303,10 @@ func Parse(data []byte) (Llama, error) {
 		return Llama{}, err
 	}
 	olmicro, err := resolveOlmicroFields(data, &raw)
+	if err != nil {
+		return Llama{}, err
+	}
+	nsaCfg, err := resolveNSAFields(data, &raw)
 	if err != nil {
 		return Llama{}, err
 	}
@@ -640,6 +646,7 @@ func Parse(data []byte) (Llama, error) {
 		Mamba2:                  mamba2Cfg,
 		DeltaNet:                deltaNetCfg,
 		KDA:                     kdaCfg,
+		NSA:                     nsaCfg,
 		Layers:                  layers,
 	}, nil
 }

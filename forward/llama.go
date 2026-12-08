@@ -30,9 +30,10 @@
 // dots1, and hunyuan_v1_moe, the three-layer-type hybrid lfm3 (lfm3.go:
 // lfm2's short convolution, with full and sliding attention under per-head QK
 // norm, zero-tail partial RoPE per layer type, a per-head sigmoid output gate,
-// and optional sandwich norms), and olmicro (NoPE Gated DeltaNet + gated
+// and optional sandwich norms), olmicro (NoPE Gated DeltaNet + gated
 // attention, 4-norm sandwich on every layer, scaled and RMS-normalized
-// embeddings). Family
+// embeddings), and llama-nsa (Llama with Native Sparse Attention: gated
+// compressed, selected and sliding-window branches, nsa.go). Family
 // differences map onto shared, named mechanisms on llamaLayer: fused, grouped,
 // or zero-copy transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr,
 // gpt2, llama4), learned absolute position embeddings (gpt2), sqrt(hidden)
@@ -141,6 +142,7 @@ type llamaLayer struct {
 	ple                *gemmaPLELayer      // non-nil on Gemma 4 E-model PLE layers
 	layerScalar        float64             // Gemma 4 per-layer output multiplier
 	kda                *kdaLayer           // non-nil on C8 bailing_hybrid KDA layers
+	nsaGateWeight      weightMatrix        // llama-nsa g_proj ([3*heads, hidden]): compressed, selected, sliding gate per head
 
 	numHeads         int                // per-layer query head count (Laguna supports varying head counts)
 	numKVHeads       int                // per-layer KV head count (Gemma 4 global layers)
@@ -305,6 +307,10 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 		if lc.UseRoPE && lc.RoPE.NTKSeqLen > 0 && seqLen > lc.RoPE.NTKSeqLen {
 			return nil, fmt.Errorf("NTK-scaled RoPE and log-n attention for seq_len=%d > seq_length=%d are not implemented", seqLen, lc.RoPE.NTKSeqLen)
 		}
+	}
+
+	if m.cfg.NSA.Enabled() && len(bidirSpans) > 0 {
+		return nil, fmt.Errorf("bidirectional spans are not implemented for Native Sparse Attention (%s)", m.cfg.ModelType)
 	}
 
 	var pleInputs [][][]float64
@@ -602,6 +608,27 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, 
 		if m.cfg.VNorm {
 			applyVNorm(vs, nKV, headDim, m.cfg.RMSNormEps)
 		}
+	}
+
+	if m.cfg.NSA.Enabled() {
+		// Native Sparse Attention replaces the dense causal softmax with three
+		// gated branches over the same rotated q, k and v (nsa.go).
+		gates := linearBatch(h, layer.nsaGateWeight, nil, 3*nHeads, hSize)
+		for pos := range gates {
+			for i, g := range gates[pos] {
+				gates[pos][i] = sigmoid(g)
+			}
+		}
+		nsaOuts := nsaAttend(qs, ks, vs, gates, nsaSpec{
+			nHeads:      nHeads,
+			nKV:         nKV,
+			headDim:     headDim,
+			scale:       m.cfg.AttentionScale,
+			blockSize:   m.cfg.NSA.BlockSize,
+			blockCounts: m.cfg.NSA.BlockCounts,
+			windowSize:  m.cfg.NSA.WindowSize,
+		})
+		return linearBatch(nsaOuts, layer.oWeight, layer.oBias, hSize, qDim), ks, vs
 	}
 
 	attnOuts := attendHeads(qs, ks, vs, attnSpec{

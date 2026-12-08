@@ -577,6 +577,18 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 		})
 	}
 
+	// llama-nsa (docs/anchors.md, "C14 llama-nsa"). The golden carries a note
+	// and its own config as passthrough keys, and is a float64 PyTorch
+	// re-implementation's output, so the bar is a float64 one.
+	cases = append(cases, goinferGoldenCase{
+		name:         "llama_nsa_tiny_text",
+		goldenRel:    "decoder/testdata/llama_nsa_tiny_text_golden.json",
+		tinyCkptDir:  "llama-nsa-tiny",
+		nNew:         6,
+		emit:         emitTextDefault,
+		logitMaxDiff: 1e-12,
+	})
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var ckpt string
