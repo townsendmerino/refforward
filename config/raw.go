@@ -206,6 +206,8 @@ type rawLlamaConfig struct {
 	RotaryEmbBase       *float64         `json:"rotary_emb_base"`
 	RotaryPct           *float64         `json:"rotary_pct"`
 	SeqLength           *int             `json:"seq_length"`
+	UseDynamicNTK       *bool            `json:"use_dynamic_ntk"`
+	UseLognAttn         *bool            `json:"use_logn_attn"`
 	NoBias              *bool            `json:"no_bias"`
 }
 

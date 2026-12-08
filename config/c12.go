@@ -21,8 +21,9 @@ import (
 type c12Fields struct {
 	// mlpBias reports biases on the non-gated MLP's two projections (StarCoder2 use_bias).
 	mlpBias bool
-	// ntkSeqLen is Qwen 1's seq_length: past it the reference switches to an
-	// NTK-scaled RoPE base and log-n query scaling, which are not implemented.
+	// ntkSeqLen is Qwen 1's seq_length when use_dynamic_ntk or use_logn_attn is
+	// on: past it the reference switches to an NTK-scaled RoPE base and log-n
+	// query scaling, which are not implemented. 0 when both are off.
 	ntkSeqLen int
 }
 
@@ -143,6 +144,10 @@ func normalizeC12Raw(data []byte, raw *rawLlamaConfig) (c12Fields, error) {
 			return out, fmt.Errorf("rotary_pct is only implemented for qwen, not %q", raw.ModelType)
 		case raw.NoBias != nil:
 			return out, fmt.Errorf("no_bias is only implemented for qwen, not %q", raw.ModelType)
+		case raw.UseDynamicNTK != nil:
+			return out, fmt.Errorf("use_dynamic_ntk is only implemented for qwen, not %q", raw.ModelType)
+		case raw.UseLognAttn != nil:
+			return out, fmt.Errorf("use_logn_attn is only implemented for qwen, not %q", raw.ModelType)
 		}
 	}
 	return out, nil
@@ -194,10 +199,19 @@ func normalizeQwen1Raw(raw *rawLlamaConfig, out *c12Fields) error {
 	}
 	raw.IntermediateSize /= 2
 
-	// QWenConfig defaults seq_length to 1024.
-	out.ntkSeqLen = optInt(raw.SeqLength, 1024)
-	if out.ntkSeqLen <= 0 {
-		return fmt.Errorf("seq_length must be positive for qwen, got %d", out.ntkSeqLen)
+	// QWenConfig has no default for seq_length and the modeling code reads it
+	// unconditionally. use_dynamic_ntk and use_logn_attn both default to true;
+	// with both off, seq_length changes nothing.
+	if raw.SeqLength == nil {
+		return fmt.Errorf("qwen needs seq_length")
+	}
+	if *raw.SeqLength <= 0 {
+		return fmt.Errorf("seq_length must be positive for qwen, got %d", *raw.SeqLength)
+	}
+	dynamicNTK := raw.UseDynamicNTK == nil || *raw.UseDynamicNTK
+	lognAttn := raw.UseLognAttn == nil || *raw.UseLognAttn
+	if dynamicNTK || lognAttn {
+		out.ntkSeqLen = *raw.SeqLength
 	}
 	return nil
 }

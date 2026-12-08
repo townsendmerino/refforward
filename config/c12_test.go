@@ -129,13 +129,23 @@ func TestParseC12Qwen1(t *testing.T) {
 		t.Errorf("qwen: %+v", cfg)
 	}
 
-	// seq_length defaults to 1024.
-	cfg, err = Parse([]byte(`{` + sizes + `}`))
-	if err != nil {
-		t.Fatalf("Parse(defaults): %v", err)
-	}
-	if got := cfg.Layers[0].RoPE.NTKSeqLen; got != 1024 {
-		t.Errorf("default seq_length = %d, want 1024", got)
+	// With use_dynamic_ntk and use_logn_attn both off, seq_length limits nothing;
+	// with either on (the default), it does.
+	for _, tc := range []struct {
+		extra string
+		want  int
+	}{
+		{`,"seq_length":48,"use_dynamic_ntk":false,"use_logn_attn":false`, 0},
+		{`,"seq_length":48,"use_dynamic_ntk":false`, 48},
+		{`,"seq_length":48,"use_logn_attn":false`, 48},
+	} {
+		cfg, err = Parse([]byte(`{` + sizes + tc.extra + `}`))
+		if err != nil {
+			t.Fatalf("Parse(%s): %v", tc.extra, err)
+		}
+		if got := cfg.Layers[0].RoPE.NTKSeqLen; got != tc.want {
+			t.Errorf("%s: NTKSeqLen = %d, want %d", tc.extra, got, tc.want)
+		}
 	}
 }
 
@@ -223,6 +233,8 @@ func TestParseC12Rejections(t *testing.T) {
 		{"olmo2", `,"rotary_emb_base":10000`, "rotary_emb_base is only implemented for qwen"},
 		{"olmo2", `,"rotary_pct":1.0`, "rotary_pct is only implemented for qwen"},
 		{"olmo2", `,"no_bias":true`, "no_bias is only implemented for qwen"},
+		{"olmo2", `,"use_dynamic_ntk":true`, "use_dynamic_ntk is only implemented for qwen"},
+		{"olmo2", `,"use_logn_attn":true`, "use_logn_attn is only implemented for qwen"},
 		{"olmo2", `,"sliding_window_pattern":4`, "sliding_window_pattern"},
 	}
 	for _, tc := range cases {
@@ -239,7 +251,7 @@ func TestParseC12Rejections(t *testing.T) {
 		}
 	}
 
-	const qwen = `"model_type":"qwen","vocab_size":256,"hidden_size":64,"num_hidden_layers":2,"num_attention_heads":4`
+	const qwen = `"model_type":"qwen","vocab_size":256,"hidden_size":64,"num_hidden_layers":2,"num_attention_heads":4,"seq_length":64`
 	for _, tc := range []struct{ extra, wantSub string }{
 		{`,"intermediate_size":256,"no_bias":false`, "no_bias=false is not implemented"},
 		{`,"intermediate_size":256,"scale_attn_weights":false`, "scale_attn_weights=false is not implemented"},
@@ -249,6 +261,7 @@ func TestParseC12Rejections(t *testing.T) {
 		{`,"intermediate_size":256,"rotary_pct":1.0,"partial_rotary_factor":0.5`, "conflicting rotary_pct"},
 		{`,"intermediate_size":255`, "positive even integer"},
 		{`,"intermediate_size":256,"seq_length":0`, "seq_length must be positive"},
+		{`,"intermediate_size":256,"seq_length":null`, "qwen needs seq_length"},
 	} {
 		_, err := Parse([]byte(`{` + qwen + tc.extra + `}`))
 		if err == nil || !strings.Contains(err.Error(), tc.wantSub) {

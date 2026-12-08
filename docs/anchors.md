@@ -205,15 +205,19 @@ one (`forward/c12_test.go`, bar 1e-5):
 `scripts/verify_tiny_goldens.py` (commit `f93563dc0`) loads each committed fixture with
 `AutoModelForCausalLM.from_pretrained(dir, dtype=torch.float64)` under transformers 5.16.1 and torch 2.14.0, and reproduces the
 committed argmax, continuation and last-token logits for all thirteen, the worst at 2.683e-7 (`olmo2`). Two families are not in
-transformers and were not re-run:
+transformers. Each was compared on 2026-12-08, once and outside the test suite, with a run of its own modeling code under
+transformers 5.16.1 and torch 2.14.0:
 
-- `qwen` (Qwen 1) is remote code. Its golden says only "PyTorch float64 reference", and no script survives. refforward's
-  implementation was written from `modeling_qwen.py` and `configuration_qwen.py` at `Qwen/Qwen-1_8B` revision
-  `fa6e214ccbbc6a55235c26ef406355b6bfdf5eed`, read but not run. Agreement to 2.0e-15 shows that the golden's author and
-  refforward wrote the same math; it does not show that either matches a run of the released modeling code.
+- `qwen` (Qwen 1) is remote code, and its golden says only "PyTorch float64 reference". `modeling_qwen.py` and
+  `configuration_qwen.py` at `Qwen/Qwen-1_8B` revision `fa6e214ccbbc6a55235c26ef406355b6bfdf5eed`, run in float64 on the
+  committed fixture, give the committed argmax and continuation and last-token logits 1.998e-15 from the golden and 2.526e-15
+  from refforward. The released code targets transformers 4.x; the run supplied the `get_head_mask` method that 5.x dropped
+  (one `None` per layer).
 - `aion_instruct` is remote code. Its golden's note names the upstream `modeling_aion_instruct.py` of
-  `microsoft/Aion-1.0-Instruct-2.3B` under transformers 5.16.1 in float32. A copy of that file survives outside the
-  repositories; it was read, not re-run.
+  `microsoft/Aion-1.0-Instruct-2.3B` under transformers 5.16.1 in float32. The copy of that file and of
+  `configuration_aion_instruct.py` kept by the session that wrote the golden (sha256 `b48ac50a…` and `6f0cb6d9…`) reproduces
+  the golden bit for bit in float32, and in float64 with its float32 casts raised agrees with refforward to 1.416e-15. That
+  copy was not checked against the published repository.
 
 **Precision.** The goldens are labelled float64 but most carry float32-sized noise. Against the 5.16.1 float64 re-run,
 `stablelm` and `gpt_bigcode` agree to 2e-15 and the other eleven are 4.6e-9 to 2.7e-7 away; why a float64 re-run does not
@@ -237,12 +241,30 @@ name (`mlp_bias`, ERNIE `use_bias`, `qk_layernorm`, `use_parallel_residual`, `cl
 `sliding_window_pattern`). The first run found two wrong defaults, since fixed and pinned in `config/c12_test.go`: the RoPE base
 of `ernie4_5` (500000) and of `helium` (100000) when `rope_theta` is omitted.
 
-Not reached by a golden or by that comparison:
+The two remote-code families were swept the same way against the runs named above, on random 3- and 4-layer models:
 
-- `aion_instruct`: every class default (`config/c12_test.go` pins them as read from the config class), including YaRN on
-  full-attention layers when `rope_parameters` is omitted, and a flat `rope_parameters`.
-- `qwen`: `rotary_pct` below 1, and everything past `seq_length`, where the reference switches to an NTK-scaled RoPE base and
-  log-n query scaling; refforward refuses a sequence longer than `seq_length`.
+- `qwen`, 18 variants. 11 agree to 8.8e-14: the base config, `rotary_pct` 0.5 and 0.25, `rotary_emb_base`,
+  `layer_norm_epsilon`, a tied head (tied by hand, since the released code leaves tying to transformers 4.x and nothing ties
+  under 5.x), 8 heads, `intermediate_size`, `softmax_in_fp32`, a `seq_length` equal to the prompt length, and a prompt longer
+  than `seq_length` with both `use_dynamic_ntk` and `use_logn_attn` off. 5 are refused by refforward: a prompt longer than
+  `seq_length` with either flag on (three combinations), `no_bias=false`, and `scale_attn_weights=false`. 2 the released code
+  cannot build: a config with no `seq_length`, and `kv_channels * num_attention_heads != hidden_size`. The run corrected one
+  default: refforward had assumed `seq_length` 1024 when the key is absent, where the released config class has no default and
+  fails; refforward now requires the key, and reads `use_dynamic_ntk` and `use_logn_attn` so that the length limit applies
+  only when one of them is on (`config/c12_test.go`).
+- `aion_instruct`, 32 variants. 29 agree to 9.6e-14: a config naming only sizes (so `head_dim` 128, 8 KV heads, a tied head,
+  every layer full attention and YaRN with factor 16 over 2048 positions), mixed and all-sliding `layer_types` with the default
+  window and windows of 3 and 4 on a 12-token prompt, `head_dim`, `num_key_value_heads` (1, 2, 4, null), `attention_bias`,
+  `rms_norm_eps`, an untied head, a top-level `rope_theta`, `rope_parameters` flat and keyed by layer type (one type or both
+  named, default, linear and YaRN with `attention_factor`, `truncate=false` and other betas), the legacy `rope_scaling` key, and
+  a `max_position_embeddings` below the prompt length. 2 are refused by refforward: an activation other than `silu`, and YaRN
+  with no `original_max_position_embeddings`, which the reference accepts. 1 the reference cannot build: sliding layers with a
+  null `sliding_window`.
+
+Not reached by a golden or by those comparisons:
+
+- `qwen` past `seq_length` with `use_dynamic_ntk` or `use_logn_attn` on, where the reference switches to an NTK-scaled RoPE
+  base and log-n query scaling; refforward refuses it.
 - `helium` and `hunyuan_v1_dense` with `head_dim` omitted: Hugging Face cannot run either at a size that fits a test (Helium's
   output projection needs `heads * head_dim == hidden_size` against a default of 128; HunYuan's default is null).
 
