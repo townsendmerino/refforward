@@ -532,6 +532,42 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 		},
 	}
 
+	// The C12 dense decoders (docs/anchors.md, "C12 dense decoder goldens").
+	// Their goldens were written by three scripts with three layouts: no
+	// n_new and an 8-token continuation, the default layout, and last_logits
+	// written after the continuation.
+	const emitTextLogitsLast = "argmax=argmax,n_new=n_new,continuation_ids=continuation_ids,last_logits=last_logits"
+	for _, c := range []struct {
+		golden, ckpt string
+		nNew         int
+		emit         string
+	}{
+		{"arcee", "arcee-tiny", 8, emitTextMetaN},
+		{"seed_oss", "seed-oss-tiny", 8, emitTextMetaN},
+		{"ernie4_5", "ernie4-5-tiny", 8, emitTextMetaN},
+		{"helium", "helium-tiny", 8, emitTextMetaN},
+		{"glm", "glm1-tiny", 8, emitTextMetaN},
+		{"stablelm", "stablelm-tiny", 8, emitTextMetaN},
+		{"olmo", "olmo-tiny", 8, emitTextMetaN},
+		{"hunyuan_v1_dense", "hunyuan-dense-tiny", 8, emitTextMetaN},
+		{"glm4", "glm4-tiny", 6, emitTextDefault},
+		{"olmo2", "olmo2-tiny", 6, emitTextDefault},
+		{"exaone4", "exaone4-tiny", 6, emitTextDefault},
+		{"aion_instruct", "aion-instruct-tiny", 6, emitTextDefault},
+		{"starcoder2", "starcoder2-tiny", 6, emitTextLogitsLast},
+		{"gpt_bigcode", "gpt-bigcode-tiny", 6, emitTextLogitsLast},
+		{"qwen", "qwen1-tiny", 6, emitTextLogitsLast},
+	} {
+		cases = append(cases, goinferGoldenCase{
+			name:         strings.ReplaceAll(c.ckpt, "-", "_") + "_text",
+			goldenRel:    "decoder/testdata/" + c.golden + "_tiny_text_golden.json",
+			tinyCkptDir:  c.ckpt,
+			nNew:         c.nNew,
+			emit:         c.emit,
+			logitMaxDiff: 1e-5,
+		})
+	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var ckpt string

@@ -23,7 +23,10 @@
 // granitemoehybrid (Mamba-2 + attention + MoE/shared MLP), nemotron_h
 // (single-op Mamba-2 / NoPE attention / non-gated relu^2 MLP & MoE), qwen3_next,
 // qwen3_5 (text), qwen3_5_moe (text), and olmo_hybrid (Gated DeltaNet +
-// attention), and bailing_hybrid (Kimi Delta Attention + MLA). Family
+// attention), and bailing_hybrid (Kimi Delta Attention + MLA), and the dense
+// decoders arcee, seed_oss, ernie4_5, helium, glm, glm4, stablelm, olmo, olmo2,
+// exaone4, hunyuan_v1_dense, starcoder2, gpt_bigcode, qwen (Qwen 1), and
+// aion_instruct (c12_load.go). Family
 // differences map onto shared, named mechanisms on llamaLayer: fused, grouped,
 // or zero-copy transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr,
 // gpt2, llama4), learned absolute position embeddings (gpt2), sqrt(hidden)
@@ -292,6 +295,9 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 		if lc.UseRoPE && lc.RoPE.Type == "dynamic" && seqLen > m.cfg.MaxPositionEmbeddings {
 			return nil, fmt.Errorf("dynamic NTK RoPE for seq_len=%d > max_position_embeddings=%d is not implemented", seqLen, m.cfg.MaxPositionEmbeddings)
 		}
+		if lc.UseRoPE && lc.RoPE.NTKSeqLen > 0 && seqLen > lc.RoPE.NTKSeqLen {
+			return nil, fmt.Errorf("NTK-scaled RoPE and log-n attention for seq_len=%d > seq_length=%d are not implemented", seqLen, lc.RoPE.NTKSeqLen)
+		}
 	}
 
 	var pleInputs [][][]float64
@@ -550,6 +556,10 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, 
 	} else if m.cfg.AttnTempTuning {
 		scaleNoPEQueries(qs, m.cfg.AttnTempFloorScale, m.cfg.AttnTempScale)
 	}
+	if m.cfg.QKNorm == config.QKNormPerHeadPostRoPE {
+		// Hunyuan V1 normalizes the rotated queries: query_layernorm(rope(q)).
+		applyQKNorm(qs, layer.qNorm, config.QKNormPerHead, m.cfg.NormKind, nHeads, headDim, m.cfg.RMSNormEps)
+	}
 	scaleQueriesByPosition(qs, m.cfg.AttnQueryBeta, m.cfg.AttnQueryOrigPos)
 
 	var ks, vs [][]float64
@@ -574,6 +584,9 @@ func (m *Model) attention(layer *llamaLayer, h [][]float64, positions [][3]int, 
 			if m.cfg.QKNorm == config.QKNormL2 {
 				applyL2QKNorm(ks, nKV, headDim, m.cfg.RMSNormEps)
 			}
+		}
+		if m.cfg.QKNorm == config.QKNormPerHeadPostRoPE {
+			applyQKNorm(ks, layer.kNorm, config.QKNormPerHead, m.cfg.NormKind, nKV, headDim, m.cfg.RMSNormEps)
 		}
 		if m.cfg.VNorm {
 			applyVNorm(vs, nKV, headDim, m.cfg.RMSNormEps)

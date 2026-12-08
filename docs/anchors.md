@@ -177,6 +177,74 @@ For released configs, refforward also accepts and ignores settings the modeling 
 `partial_rotary_factor` that both layer types override and a `rope_parameters.original_max_position_embeddings` equal to
 `full_attention`'s.
 
+### C12 dense decoder goldens
+
+Fifteen dense decoders were added to goinfer on 2026-12-07 and 2026-12-08 with goldens written straight from Python, and the
+scripts that wrote them were not committed. The fixtures and goldens are copied here unchanged, and refforward reproduces each
+one (`forward/c12_test.go`, bar 1e-5):
+
+| golden in `testdata/` (+ fixture) | goinfer commit | reference recorded in goinfer | refforward max abs diff |
+|---|---|---|---|
+| `arcee_tiny_text_golden.json` (+ `arcee-tiny/`) | `3c293cf7c` | transformers 5.15.0 float64 | 1.647e-7 |
+| `seed_oss_tiny_text_golden.json` (+ `seed-oss-tiny/`) | `3c293cf7c` | transformers 5.15.0 float64 | 1.656e-7 |
+| `ernie4_5_tiny_text_golden.json` (+ `ernie4-5-tiny/`) | `3c293cf7c` | transformers 5.15.0 float64 | 1.008e-7 |
+| `helium_tiny_text_golden.json` (+ `helium-tiny/`) | `3c293cf7c` | transformers 5.15.0 float64 | 1.026e-7 |
+| `glm4_tiny_text_golden.json` (+ `glm4-tiny/`) | `42b277666` | transformers 5.15.0 float64 | 2.290e-7 |
+| `glm1_tiny_text_golden.json` (+ `glm1-tiny/`; goinfer's `glm_tiny_text_golden.json` in `decoder/testdata/`) | `683c21055` | transformers 5.15.0 float64 | 2.490e-8 |
+| `stablelm_tiny_text_golden.json` (+ `stablelm-tiny/`) | `5a1fc7157` | transformers 5.15.0 float64 | 1.434e-9 |
+| `olmo_tiny_text_golden.json` (+ `olmo-tiny/`) | `5a1fc7157` | transformers 5.15.0 float64 | 9.586e-8 |
+| `olmo2_tiny_text_golden.json` (+ `olmo2-tiny/`) | `42b277666` | transformers 5.15.0 float64 | 3.689e-7 |
+| `exaone4_tiny_text_golden.json` (+ `exaone4-tiny/`) | `42b277666` | transformers 5.15.0 float64 | 2.235e-7 |
+| `hunyuan_v1_dense_tiny_text_golden.json` (+ `hunyuan-dense-tiny/`) | `5a1fc7157` | transformers 5.15.0 float64 | 1.404e-7 |
+| `starcoder2_tiny_text_golden.json` (+ `starcoder2-tiny/`) | `ee7fcc53a` | transformers 5.15.0 float64 | 1.536e-8 |
+| `gpt_bigcode_tiny_text_golden.json` (+ `gpt-bigcode-tiny/`) | `ee7fcc53a` | transformers 5.15.0 float64 | 1.388e-15 |
+| `qwen1_tiny_text_golden.json` (+ `qwen1-tiny/`; goinfer's `qwen_tiny_text_golden.json`) | `ee7fcc53a` | "PyTorch float64 QWenLMHeadModel reference" | 1.998e-15 |
+| `aion_instruct_tiny_text_golden.json` (+ `aion-instruct-tiny/`) | `9088890a4` | HF float32, `modeling_aion_instruct.py`, transformers 5.16.1 | 6.093e-7 |
+
+**What stands behind each golden.** The thirteen families that ship in transformers were re-derived on 2026-12-08: goinfer's
+`scripts/verify_tiny_goldens.py` (commit `f93563dc0`) loads each committed fixture with
+`AutoModelForCausalLM.from_pretrained(dir, dtype=torch.float64)` under transformers 5.16.1 and torch 2.14.0, and reproduces the
+committed argmax, continuation and last-token logits for all thirteen, the worst at 2.683e-7 (`olmo2`). Two families are not in
+transformers and were not re-run:
+
+- `qwen` (Qwen 1) is remote code. Its golden says only "PyTorch float64 reference", and no script survives. refforward's
+  implementation was written from `modeling_qwen.py` and `configuration_qwen.py` at `Qwen/Qwen-1_8B` revision
+  `fa6e214ccbbc6a55235c26ef406355b6bfdf5eed`, read but not run. Agreement to 2.0e-15 shows that the golden's author and
+  refforward wrote the same math; it does not show that either matches a run of the released modeling code.
+- `aion_instruct` is remote code. Its golden's note names the upstream `modeling_aion_instruct.py` of
+  `microsoft/Aion-1.0-Instruct-2.3B` under transformers 5.16.1 in float32. A copy of that file survives outside the
+  repositories; it was read, not re-run.
+
+**Precision.** The goldens are labelled float64 but most carry float32-sized noise. Against the 5.16.1 float64 re-run,
+`stablelm` and `gpt_bigcode` agree to 2e-15 and the other eleven are 4.6e-9 to 2.7e-7 away; why a float64 re-run does not
+reproduce those eleven more closely was not looked into (the goldens name transformers 5.15.0). Against refforward, only
+`gpt_bigcode`, which has no RoPE, agrees to 1e-15: Hugging Face builds its RoPE tables with `torch.float` and `.float()`
+whatever the model dtype. With those casts raised to float64 (next paragraph) the two agree to 1.8e-13.
+
+**Options with no committed golden.** The committed fixtures spell most config keys out, so they do not test the class defaults
+or the options a fixture leaves off. On 2026-12-08 these were compared once, outside the test suite, with Hugging Face
+(transformers 5.16.1) in float64 with the float32 casts raised to float64, the method described under "Float32 goldens that
+exceed 1e-5". For each of the thirteen stock families a random 5-layer model was built from a config naming only its sizes, then
+from that config plus one option at a time: `attention_bias`, `attention_out_bias`, `use_qkv_bias`, `use_bias`, `head_dim`,
+`num_key_value_heads`, the norm epsilon under each family's key, `rope_theta` flat and inside `rope_parameters`,
+`partial_rotary_factor`, `tie_word_embeddings`, `n_inner`, `activation_function`, and for `exaone4` and `starcoder2` a
+`sliding_window` of 4 on a 12-token prompt, with `exaone4`'s derived pattern (default and 2), explicit `layer_types` and a null
+window. Of 106 variants, 93 agree with refforward to 1.8e-13 on the last-token logits, 11 are options refforward refuses by
+name (`mlp_bias`, ERNIE `use_bias`, `qk_layernorm`, `use_parallel_residual`, `clip_qkv`, `multi_query=false`,
+`scale_attn_weights=false`, and activations other than each family's own), and 2 are configs Hugging Face itself cannot build
+(`exaone4` with a null `sliding_window` and no `layer_types`, which refforward also refuses, and a string
+`sliding_window_pattern`). The first run found two wrong defaults, since fixed and pinned in `config/c12_test.go`: the RoPE base
+of `ernie4_5` (500000) and of `helium` (100000) when `rope_theta` is omitted.
+
+Not reached by a golden or by that comparison:
+
+- `aion_instruct`: every class default (`config/c12_test.go` pins them as read from the config class), including YaRN on
+  full-attention layers when `rope_parameters` is omitted, and a flat `rope_parameters`.
+- `qwen`: `rotary_pct` below 1, and everything past `seq_length`, where the reference switches to an NTK-scaled RoPE base and
+  log-n query scaling; refforward refuses a sequence longer than `seq_length`.
+- `helium` and `hunyuan_v1_dense` with `head_dim` omitted: Hugging Face cannot run either at a size that fits a test (Helium's
+  output projection needs `heads * head_dim == hidden_size` against a default of 128; HunYuan's default is null).
+
 ### Code the anchors do not reach
 
 A mutation check of the new vision, heads and Kimi Delta Attention code (flip one operator per line, run the tests) left these

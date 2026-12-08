@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/townsendmerino/refforward/config"
 	"github.com/townsendmerino/refforward/safetensors"
@@ -97,6 +98,10 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 			err = loadSpark25Layer(cfg, store, pfx, &layers[i])
 		case "gpt2":
 			err = loadGPT2Layer(cfg, store, fmt.Sprintf("%sh.%d.", basePfx, i), &layers[i])
+		case "gpt_bigcode":
+			err = loadGPTBigCodeLayer(cfg, store, fmt.Sprintf("%sh.%d.", basePfx, i), &layers[i])
+		case "qwen":
+			err = loadQwen1Layer(cfg, store, fmt.Sprintf("%sh.%d.", basePfx, i), &layers[i])
 		case "lfm2":
 			err = loadLFM2Layer(cfg, lc, store, pfx, &layers[i])
 		case "granitemoehybrid":
@@ -143,15 +148,19 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		}
 	}
 
-	finalNorm, err := readTensor(store, normName, cfg.HiddenSize)
-	if err != nil {
-		return nil, err
-	}
-	var finalNormBias []float64
-	if cfg.NormKind == config.NormLayer {
-		finalNormBias, err = readTensor(store, basePfx+"ln_f.bias", cfg.HiddenSize)
-		if err != nil {
+	var finalNorm, finalNormBias []float64
+	if cfg.ModelType == "olmo" {
+		finalNorm = unitWeight(cfg.HiddenSize)
+	} else {
+		if finalNorm, err = readTensor(store, normName, cfg.HiddenSize); err != nil {
 			return nil, err
+		}
+		if cfg.NormKind == config.NormLayer {
+			// The final LayerNorm's bias sits beside its weight (ln_f.bias, norm.bias).
+			finalNormBias, err = readTensor(store, strings.TrimSuffix(normName, "weight")+"bias", cfg.HiddenSize)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -201,6 +210,8 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 		return "model.", "model.embeddings.weight", "model.norm_f.weight", "lm_head.weight"
 	case "bailing_hybrid":
 		return "model.", "model.word_embeddings.weight", "model.norm.weight", "lm_head.weight"
+	case "gpt_bigcode", "qwen":
+		return "transformer.", "transformer.wte.weight", "transformer.ln_f.weight", "lm_head.weight"
 	case "gpt2":
 		if store.Has("transformer.wte.weight") {
 			return "transformer.", "transformer.wte.weight", "transformer.ln_f.weight", "lm_head.weight"
@@ -268,11 +279,26 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 
 	switch lc.NormPlacement {
 	case config.NormPre:
+		if cfg.ModelType == "olmo" {
+			// OLMo's LayerNorm has no parameters, so the checkpoint has no norm tensors.
+			l.attnPreNorm = unitWeight(cfg.HiddenSize)
+			l.mlpPreNorm = unitWeight(cfg.HiddenSize)
+			break
+		}
 		if l.attnPreNorm, err = readTensor(store, pfx+"input_layernorm.weight", cfg.HiddenSize); err != nil {
 			return err
 		}
 		if l.mlpPreNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
 			return err
+		}
+		if cfg.NormKind == config.NormLayer {
+			// nn.LayerNorm with bias (StableLM, StarCoder2).
+			if l.attnPreNormBias, err = readTensor(store, pfx+"input_layernorm.bias", cfg.HiddenSize); err != nil {
+				return err
+			}
+			if l.mlpPreNormBias, err = readTensor(store, pfx+"post_attention_layernorm.bias", cfg.HiddenSize); err != nil {
+				return err
+			}
 		}
 	case config.NormPostOnly:
 		if l.attnPostNorm, err = readTensor(store, pfx+"post_attention_layernorm.weight", cfg.HiddenSize); err != nil {
@@ -282,8 +308,8 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 			return err
 		}
 	case config.NormSandwich:
-		if cfg.ModelType == "glm_ocr" {
-			// GLM-OCR 4-norm sandwich (modeling_glm_ocr.py GlmOcrTextDecoderLayer):
+		if cfg.ModelType == "glm_ocr" || cfg.ModelType == "glm4" {
+			// GLM-OCR and GLM-4 4-norm sandwich (GlmOcrTextDecoderLayer, Glm4DecoderLayer):
 			//   attnPreNorm  = input_layernorm          (before self_attn)
 			//   attnPostNorm = post_self_attn_layernorm (after self_attn, before residual add)
 			//   mlpPreNorm   = post_attention_layernorm (after attn residual add, before mlp)
@@ -371,6 +397,13 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 			if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", kvDim); err != nil {
 				return err
 			}
+		case config.QKNormPerHeadPostRoPE:
+			if l.qNorm, err = readTensor(store, pfx+"self_attn.query_layernorm.weight", headDim); err != nil {
+				return err
+			}
+			if l.kNorm, err = readTensor(store, pfx+"self_attn.key_layernorm.weight", headDim); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -427,7 +460,11 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 	if cfg.ModelType == "llama4" {
 		mlpPfx = pfx + "feed_forward."
 	}
-	if cfg.ModelType == "glm_ocr" {
+	if cfg.NonGatedMLP {
+		// down(act(up(x))): Arcee names the pair up_proj / down_proj, StarCoder2 c_fc / c_proj.
+		return loadNonGatedMLP(cfg, store, mlpPfx, l)
+	}
+	if cfg.ModelType == "glm_ocr" || cfg.ModelType == "glm" || cfg.ModelType == "glm4" {
 		if err := loadFusedGateUp(cfg, store, mlpPfx+"gate_up_proj.weight", l); err != nil {
 			return err
 		}

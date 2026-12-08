@@ -46,6 +46,13 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			useRoPE[i] = lt == "full_attention"
 		}
 	}
+	if raw.ModelType == "exaone4" || raw.ModelType == "aion_instruct" {
+		_, _, c12RoPE, err := resolveC12LayerTypes(raw)
+		if err != nil {
+			return nil, RoPE{}, 0, 0, err
+		}
+		copy(useRoPE, c12RoPE)
+	}
 
 	layers := make([]LayerConfig, raw.NumHiddenLayers)
 	for i := range layers {
@@ -65,9 +72,9 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			IsKDA:             layerTypes[i] == "kda",
 		}
 	}
-	if raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h" {
-		// GPT-2 uses learned absolute position embeddings (wpe); Nemotron-H uses
-		// NoPE attention (no rotary embeddings).
+	if raw.ModelType == "gpt2" || raw.ModelType == "gpt_bigcode" || raw.ModelType == "nemotron_h" {
+		// GPT-2 and GPTBigCode use learned absolute position embeddings (wpe);
+		// Nemotron-H uses NoPE attention (no rotary embeddings).
 		for i := range layers {
 			layers[i].UseRoPE = false
 		}
@@ -107,8 +114,8 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 		return layers, summary, 0, 0, nil
 	}
 
-	if raw.ModelType == "olmo3" || raw.ModelType == "spark2_5" || raw.ModelType == "laguna" {
-		// Olmo 3, Spark 2.5, and Laguna assign RoPE per layer type
+	if raw.ModelType == "olmo3" || raw.ModelType == "spark2_5" || raw.ModelType == "laguna" || raw.ModelType == "aion_instruct" {
+		// Olmo 3, Spark 2.5, Laguna, and Aion Instruct assign RoPE per layer type
 		// (full_attention vs sliding_attention).
 		ropeByType, err := resolvePerLayerRoPE(raw, flatParams, byLayerParams, topTruncate, headDim)
 		if err != nil {
@@ -128,8 +135,9 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 	if err != nil {
 		return nil, RoPE{}, 0, 0, err
 	}
-	if raw.ModelType == "cohere" || raw.ModelType == "cohere2" || raw.ModelType == "llama4" || raw.ModelType == "deepseek_v2" {
-		// Cohere, Cohere2, Llama 4, and DeepSeek V2 use interleaved/complex RoPE,
+	if raw.ModelType == "cohere" || raw.ModelType == "cohere2" || raw.ModelType == "llama4" || raw.ModelType == "deepseek_v2" ||
+		raw.ModelType == "helium" || raw.ModelType == "ernie4_5" || raw.ModelType == "glm" || raw.ModelType == "glm4" {
+		// Cohere, Cohere2, Llama 4, DeepSeek V2, Helium, ERNIE 4.5, GLM, and GLM-4 use interleaved/complex RoPE,
 		// pairing adjacent elements (2i, 2i+1). Reuse MRoPEPairwise with zero
 		// MRoPESection so applyRoPE rotates adjacent pairs using scalar position
 		// stream 0.
@@ -196,7 +204,8 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		switch raw.ModelType {
 		case "olmo3", "smollm3", "qwen3", "qwen3_asr", "spark2_5", "qwen2_5_vl", "cohere2",
 			"qwen2_moe", "flint", "llama4", "laguna",
-			"gemma2", "gemma3", "gemma4", "lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid":
+			"gemma2", "gemma3", "gemma4", "lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid",
+			"exaone4", "aion_instruct":
 		default:
 			return nil, nil, nil, fmt.Errorf("layer_types is not implemented for %q", raw.ModelType)
 		}
@@ -246,7 +255,17 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 	chunks := make([]int, n)
 
 	switch raw.ModelType {
-	case "mistral", "ministral3", "phi3":
+	case "exaone4", "aion_instruct":
+		lt, win, _, err := resolveC12LayerTypes(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		copy(layerTypes, lt)
+		copy(windows, win)
+
+	case "mistral", "ministral3", "phi3", "starcoder2":
+		// One window for every layer when sliding_window is set (Starcoder2Model
+		// builds a single sliding-window causal mask for the whole stack).
 		sw := 0
 		if raw.SlidingWindow != nil {
 			sw = *raw.SlidingWindow
@@ -365,9 +384,9 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		} else {
 			// Cohere2Config defaults sliding_window_pattern to 4:
 			// (i+1)%pattern != 0 -> sliding_attention, else full_attention.
-			pattern := 4
-			if raw.SlidingWindowPattern != nil {
-				pattern = *raw.SlidingWindowPattern
+			pattern, err := raw.SlidingWindowPattern.intOr("sliding_window_pattern", 4)
+			if err != nil {
+				return nil, nil, nil, err
 			}
 			if pattern <= 0 {
 				return nil, nil, nil, fmt.Errorf("sliding_window_pattern must be positive, got %d", pattern)
@@ -418,11 +437,13 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		if len(raw.LayerTypes) > 0 {
 			copy(layerTypes, raw.LayerTypes)
 		} else {
-			pattern := 6
-			if raw.SlidingWindowPattern != nil {
-				pattern = *raw.SlidingWindowPattern
-			} else if raw.SlidingWindowPatternLegacy != nil {
-				pattern = *raw.SlidingWindowPatternLegacy
+			legacy := 6
+			if raw.SlidingWindowPatternLegacy != nil {
+				legacy = *raw.SlidingWindowPatternLegacy
+			}
+			pattern, err := raw.SlidingWindowPattern.intOr("sliding_window_pattern", legacy)
+			if err != nil {
+				return nil, nil, nil, err
 			}
 			if pattern <= 0 {
 				return nil, nil, nil, fmt.Errorf("sliding_window_pattern must be positive, got %d", pattern)

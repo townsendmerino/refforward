@@ -14,7 +14,7 @@ import (
 // aliases onto raw's standard dimension fields. Non-C5 families reject any
 // C5-only option by name.
 func resolveC5Fields(raw *rawLlamaConfig) (logitScale float64, err error) {
-	if raw.ModelType != "gpt2" {
+	if raw.ModelType != "gpt2" && raw.ModelType != "gpt_bigcode" {
 		if err := rejectGPT2OnlyFields(raw); err != nil {
 			return 0, err
 		}
@@ -32,8 +32,8 @@ func resolveC5Fields(raw *rawLlamaConfig) (logitScale float64, err error) {
 		}
 	}
 
-	if raw.ModelType != "cohere2" && raw.ModelType != "gemma3" && raw.SlidingWindowPattern != nil {
-		return 0, fmt.Errorf("sliding_window_pattern is only implemented for cohere2 and gemma3, not %q", raw.ModelType)
+	if raw.ModelType != "cohere2" && raw.ModelType != "gemma3" && raw.ModelType != "exaone4" && (raw.SlidingWindowPattern.Val != nil || raw.SlidingWindowPattern.Str != nil) {
+		return 0, fmt.Errorf("sliding_window_pattern is only implemented for cohere2, gemma3, and exaone4, not %q", raw.ModelType)
 	}
 
 	if raw.ModelType == "cohere2" && raw.PositionEmbeddingType != nil {
@@ -46,8 +46,8 @@ func resolveC5Fields(raw *rawLlamaConfig) (logitScale float64, err error) {
 		if raw.LogitScale != nil {
 			return 0, fmt.Errorf("logit_scale is only implemented for cohere and cohere2, not %q", raw.ModelType)
 		}
-		if raw.LayerNormEps != nil {
-			return 0, fmt.Errorf("layer_norm_eps is only implemented for cohere and cohere2, not %q", raw.ModelType)
+		if raw.LayerNormEps != nil && raw.ModelType != "stablelm" {
+			return 0, fmt.Errorf("layer_norm_eps is only implemented for cohere, cohere2, and stablelm, not %q", raw.ModelType)
 		}
 		logitScale = 1.0
 	} else {
@@ -61,7 +61,7 @@ func resolveC5Fields(raw *rawLlamaConfig) (logitScale float64, err error) {
 		}
 	}
 
-	if raw.ModelType == "gpt2" {
+	if raw.ModelType == "gpt2" || raw.ModelType == "gpt_bigcode" {
 		if err := normalizeGPT2Raw(raw); err != nil {
 			return 0, err
 		}
@@ -98,35 +98,35 @@ func rejectGPT2OnlyFields(raw *rawLlamaConfig) error {
 	}
 }
 
-// normalizeGPT2Raw resolves GPT-2's alias fields onto raw's canonical fields and
-// rejects unimplemented GPT-2 options by name.
+// normalizeGPT2Raw resolves the alias fields GPT-2 and GPTBigCode share onto
+// raw's canonical fields and rejects their unimplemented options by name.
 func normalizeGPT2Raw(raw *rawLlamaConfig) error {
 	if raw.ScaleAttnWeights != nil && !*raw.ScaleAttnWeights {
-		return fmt.Errorf("scale_attn_weights=false is not implemented for gpt2")
+		return fmt.Errorf("scale_attn_weights=false is not implemented for %s", raw.ModelType)
 	}
 	if raw.ScaleAttnByInverseLayerIdx != nil && *raw.ScaleAttnByInverseLayerIdx {
-		return fmt.Errorf("scale_attn_by_inverse_layer_idx=true is not implemented for gpt2")
+		return fmt.Errorf("scale_attn_by_inverse_layer_idx=true is not implemented for %s", raw.ModelType)
 	}
 	if raw.ReorderAndUpcastAttn != nil && *raw.ReorderAndUpcastAttn {
-		return fmt.Errorf("reorder_and_upcast_attn=true is not implemented for gpt2")
+		return fmt.Errorf("reorder_and_upcast_attn=true is not implemented for %s", raw.ModelType)
 	}
 	if raw.AddCrossAttention != nil && *raw.AddCrossAttention {
-		return fmt.Errorf("add_cross_attention=true is not implemented for gpt2")
+		return fmt.Errorf("add_cross_attention=true is not implemented for %s", raw.ModelType)
 	}
 	if raw.HiddenAct != "" {
-		return fmt.Errorf("hidden_act=%q is not used by gpt2 (use activation_function)", raw.HiddenAct)
+		return fmt.Errorf("hidden_act=%q is not used by %s (use activation_function)", raw.HiddenAct, raw.ModelType)
 	}
 	if raw.RopeTheta != nil {
-		return fmt.Errorf("rope_theta is not implemented for gpt2")
+		return fmt.Errorf("rope_theta is not implemented for %s", raw.ModelType)
 	}
 	if raw.RopeScaling != nil {
-		return fmt.Errorf("rope_scaling is not implemented for gpt2")
+		return fmt.Errorf("rope_scaling is not implemented for %s", raw.ModelType)
 	}
 	if trimmed := bytes.TrimSpace(raw.RopeParameters); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-		return fmt.Errorf("rope_parameters is not implemented for gpt2")
+		return fmt.Errorf("rope_parameters is not implemented for %s", raw.ModelType)
 	}
 	if raw.PartialRotaryFactor != nil {
-		return fmt.Errorf("partial_rotary_factor is not implemented for gpt2")
+		return fmt.Errorf("partial_rotary_factor is not implemented for %s", raw.ModelType)
 	}
 
 	if err := mergeGPT2IntAlias("n_embd", "hidden_size", raw.NEmbd, &raw.HiddenSize); err != nil {
@@ -150,13 +150,14 @@ func normalizeGPT2Raw(raw *rawLlamaConfig) error {
 		raw.IntermediateSize = 4 * raw.HiddenSize
 	}
 	if raw.MaxPositionEmbeddings <= 0 {
-		return fmt.Errorf("n_positions (max_position_embeddings) must be positive for gpt2, got %d", raw.MaxPositionEmbeddings)
+		return fmt.Errorf("n_positions (max_position_embeddings) must be positive for %s, got %d", raw.ModelType, raw.MaxPositionEmbeddings)
 	}
-	if raw.NumKeyValueHeads.Val != nil && *raw.NumKeyValueHeads.Val != raw.NumAttentionHeads {
+	// GPT-2 is plain multi-head attention; GPTBigCode's multi_query sets one KV head (normalizeC12Raw).
+	if raw.ModelType == "gpt2" && raw.NumKeyValueHeads.Val != nil && *raw.NumKeyValueHeads.Val != raw.NumAttentionHeads {
 		return fmt.Errorf("num_key_value_heads (%d) != num_attention_heads (%d) is not implemented for gpt2", *raw.NumKeyValueHeads.Val, raw.NumAttentionHeads)
 	}
 	if raw.HeadDim != 0 && raw.NumAttentionHeads > 0 && raw.HeadDim != raw.HiddenSize/raw.NumAttentionHeads {
-		return fmt.Errorf("custom head_dim (%d) is not implemented for gpt2", raw.HeadDim)
+		return fmt.Errorf("custom head_dim (%d) is not implemented for %s", raw.HeadDim, raw.ModelType)
 	}
 	return nil
 }
@@ -176,9 +177,44 @@ func mergeGPT2IntAlias(aliasName, canonName string, alias *int, canon *int) erro
 // rejecting epsilon keys that belong to a different norm family.
 func resolveNormKindAndEps(raw *rawLlamaConfig) (NormKind, float64, error) {
 	switch raw.ModelType {
-	case "gpt2":
+	case "stablelm":
+		// nn.LayerNorm with weight and bias, eps from layer_norm_eps.
 		if raw.RMSNormEps != nil {
-			return 0, 0, fmt.Errorf("rms_norm_eps is not used by gpt2 (use layer_norm_epsilon)")
+			return 0, 0, fmt.Errorf("rms_norm_eps is not used by stablelm (use layer_norm_eps)")
+		}
+		eps := 1e-5
+		if raw.LayerNormEps != nil {
+			eps = *raw.LayerNormEps
+		}
+		if math.IsNaN(eps) || math.IsInf(eps, 0) || eps <= 0 {
+			return 0, 0, fmt.Errorf("layer_norm_eps must be positive, got %g", eps)
+		}
+		return NormLayer, eps, nil
+
+	case "starcoder2":
+		// nn.LayerNorm with weight and bias, eps from norm_epsilon.
+		if raw.RMSNormEps != nil {
+			return 0, 0, fmt.Errorf("rms_norm_eps is not used by starcoder2 (use norm_epsilon)")
+		}
+		eps := 1e-5
+		if raw.NormEpsilon != nil {
+			eps = *raw.NormEpsilon
+		}
+		if math.IsNaN(eps) || math.IsInf(eps, 0) || eps <= 0 {
+			return 0, 0, fmt.Errorf("norm_epsilon must be positive, got %g", eps)
+		}
+		return NormLayer, eps, nil
+
+	case "olmo":
+		// OlmoLayerNorm is F.layer_norm with no weight, no bias, and a fixed eps of 1e-5.
+		if raw.RMSNormEps != nil {
+			return 0, 0, fmt.Errorf("rms_norm_eps is not used by olmo (its LayerNorm eps is fixed at 1e-5)")
+		}
+		return NormLayerNoBias, 1e-5, nil
+
+	case "gpt2", "gpt_bigcode":
+		if raw.RMSNormEps != nil {
+			return 0, 0, fmt.Errorf("rms_norm_eps is not used by %s (use layer_norm_epsilon)", raw.ModelType)
 		}
 		eps := 1e-5
 		if raw.LayerNormEpsilon != nil {

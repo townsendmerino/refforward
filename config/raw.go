@@ -4,7 +4,11 @@
 
 package config
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+)
 
 type rawLlamaConfig struct {
 	ModelType              string          `json:"model_type"`
@@ -40,10 +44,10 @@ type rawLlamaConfig struct {
 	LogitsScaling          *float64        `json:"logits_scaling"`
 
 	// Cohere / Cohere2 fields.
-	LayerNormEps         *float64 `json:"layer_norm_eps"`
-	LogitScale           *float64 `json:"logit_scale"`
-	UseQKNorm            *bool    `json:"use_qk_norm"`
-	SlidingWindowPattern *int     `json:"sliding_window_pattern"`
+	LayerNormEps         *float64       `json:"layer_norm_eps"`
+	LogitScale           *float64       `json:"logit_scale"`
+	UseQKNorm            *bool          `json:"use_qk_norm"`
+	SlidingWindowPattern optIntOrString `json:"sliding_window_pattern"`
 
 	// GPT-2 fields.
 	NEmbd                      *int     `json:"n_embd"`
@@ -188,6 +192,62 @@ type rawLlamaConfig struct {
 	KDALowerBound                *float64 `json:"kda_lower_bound"`
 	GatedAttnProjGranularityType string   `json:"gated_attention_proj_granularity_type"`
 	NumSharedExperts             *int     `json:"num_shared_experts"`
+
+	// C12 dense decoder fields (Seed-OSS, StableLM, OLMo, StarCoder2, GPTBigCode, Qwen 1).
+	AttentionOutBias    *bool            `json:"attention_out_bias"`
+	UseQKVBias          *bool            `json:"use_qkv_bias"`
+	QKLayerNorm         *bool            `json:"qk_layernorm"`
+	UseParallelResidual *bool            `json:"use_parallel_residual"`
+	ClipQKV             optNullableFloat `json:"clip_qkv"`
+	NormEpsilon         *float64         `json:"norm_epsilon"`
+	MultiQuery          *bool            `json:"multi_query"`
+	KVChannels          *int             `json:"kv_channels"`
+	RotaryEmbBase       *float64         `json:"rotary_emb_base"`
+	RotaryPct           *float64         `json:"rotary_pct"`
+	SeqLength           *int             `json:"seq_length"`
+	NoBias              *bool            `json:"no_bias"`
+}
+
+// optIntOrString is a config value that Hugging Face types as "int or str"
+// (sliding_window_pattern: an integer period on Cohere2, Gemma 3, and EXAONE 4,
+// or a letter pattern such as "LLLG" on released EXAONE 4 configs). Val is set
+// for an integer, Str for a string, and neither for an absent or null key.
+type optIntOrString struct {
+	Val *int
+	Str *string
+}
+
+func (o *optIntOrString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		o.Str = &s
+		return nil
+	}
+	var v int
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	o.Val = &v
+	return nil
+}
+
+// intOr returns the integer value, def when the key is absent or null, and an
+// error naming field when the config holds a string.
+func (o optIntOrString) intOr(field string, def int) (int, error) {
+	if o.Str != nil {
+		return 0, fmt.Errorf("%s=%q (a string) is not implemented; only an integer period is", field, *o.Str)
+	}
+	if o.Val != nil {
+		return *o.Val, nil
+	}
+	return def, nil
 }
 
 // rawRopeCfg is a single rope_scaling / rope_parameters object.

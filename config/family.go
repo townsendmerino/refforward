@@ -10,8 +10,13 @@ import (
 
 func defaultRMSNormEps(modelType string) float64 {
 	switch modelType {
-	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "llama4":
+	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "llama4",
+		"arcee", "ernie4_5", "olmo2", "exaone4", "hunyuan_v1_dense":
 		return 1e-5
+	case "glm", "glm4":
+		return 1.5625e-7
+	case "helium":
+		return 1e-8
 	default:
 		return 1e-6
 	}
@@ -23,8 +28,12 @@ func defaultRopeTheta(modelType string) float64 {
 		return 2000000.0
 	case "ministral3", "qwen2_5_vl", "mixtral", "lfm2":
 		return 1000000.0
-	case "olmo3", "qwen3_vl", "qwen3_vl_moe", "cohere", "llama4":
+	case "olmo3", "qwen3_vl", "qwen3_vl_moe", "cohere", "llama4", "ernie4_5":
 		return 500000.0
+	case "helium":
+		return 100000.0
+	case "aion_instruct":
+		return 32000.0
 	default:
 		return 10000.0
 	}
@@ -37,14 +46,25 @@ func resolveHiddenAct(raw *rawLlamaConfig) (Activation, error) {
 			return ActGELU, nil
 		}
 		return 0, fmt.Errorf("unsupported hidden_act %q for spark2_5 (only gelu is implemented)", raw.HiddenAct)
-	case "gpt2":
+	case "arcee":
+		// ArceeMLP is down(act(up(x))); ArceeConfig defaults hidden_act to relu2.
+		if raw.HiddenAct == "" || raw.HiddenAct == "relu2" {
+			return ActReLU2, nil
+		}
+		return 0, fmt.Errorf("unsupported hidden_act %q for arcee (only relu2 is implemented)", raw.HiddenAct)
+	case "starcoder2":
+		if raw.HiddenAct == "" || raw.HiddenAct == "gelu_pytorch_tanh" {
+			return ActGELUNew, nil
+		}
+		return 0, fmt.Errorf("unsupported hidden_act %q for starcoder2 (only gelu_pytorch_tanh is implemented)", raw.HiddenAct)
+	case "gpt2", "gpt_bigcode":
 		switch raw.ActivationFunction {
 		case "", "gelu_new", "gelu_pytorch_tanh":
 			return ActGELUNew, nil
 		case "gelu":
 			return ActGELU, nil
 		default:
-			return 0, fmt.Errorf("unsupported activation_function %q for gpt2 (only gelu_new, gelu_pytorch_tanh, and gelu are implemented)", raw.ActivationFunction)
+			return 0, fmt.Errorf("unsupported activation_function %q for %s (only gelu_new, gelu_pytorch_tanh, and gelu are implemented)", raw.ActivationFunction, raw.ModelType)
 		}
 	case "gemma", "gemma2", "gemma3", "gemma4":
 		act := raw.HiddenActivation

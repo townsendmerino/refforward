@@ -58,7 +58,12 @@ per architecture.
   features), and C11 auxiliary heads and speculative drafters (package `heads`: `dflash`,
   `dspark`, `clef`, and `jev` — done; `clef-tiny` and `jev-tiny` anchored end-to-end with the
   `qwen3_5` backbone in `cmd/refforward`, plus synthetic tests and opt-in anchors for released
-  4B/9B checkpoints). Each family ships with its own HF anchor golden.
+  4B/9B checkpoints), and C12 dense decoders built from the earlier clusters' mechanisms under
+  their own config keys and tensor names (`arcee`, `seed_oss`, `ernie4_5`, `helium`, `glm`,
+  `glm4`, `stablelm`, `olmo`, `olmo2`, `exaone4`, `hunyuan_v1_dense`, `starcoder2`,
+  `gpt_bigcode`, `qwen` (Qwen 1), and `aion_instruct` — done and anchored against goldens that
+  goinfer committed first; `docs/anchors.md` says what stands behind each). Each family ships
+  with its own HF anchor golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.

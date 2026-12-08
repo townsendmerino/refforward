@@ -40,7 +40,7 @@ func parseRopeParameters(modelType string, rawJSON json.RawMessage) (flat *rawRo
 		return &rc, nil, nil, nil
 	}
 
-	if modelType != "olmo3" && modelType != "spark2_5" && modelType != "laguna" && modelType != "gemma3" && modelType != "gemma4" {
+	if modelType != "olmo3" && modelType != "spark2_5" && modelType != "laguna" && modelType != "gemma3" && modelType != "gemma4" && modelType != "aion_instruct" {
 		return nil, nil, nil, fmt.Errorf("per-layer-type rope_parameters is not implemented for %q", modelType)
 	}
 
@@ -78,7 +78,7 @@ func parseRopeParameters(modelType string, rawJSON json.RawMessage) (flat *rawRo
 
 // resolvePerLayerRoPE resolves separate RoPE configurations for full_attention
 // and sliding_attention layers on families that carry per-layer-type
-// rope_parameters (olmo3, spark2_5, laguna).
+// rope_parameters (olmo3, spark2_5, laguna, aion_instruct).
 func resolvePerLayerRoPE(raw *rawLlamaConfig, flat *rawRopeCfg, byLayer map[string]*rawRopeCfg, topTruncate *bool, headDim int) (map[string]RoPE, error) {
 	if (flat != nil || byLayer != nil) && raw.RopeScaling != nil {
 		return nil, fmt.Errorf("%s config sets both rope_parameters and rope_scaling", raw.ModelType)
@@ -94,10 +94,17 @@ func resolvePerLayerRoPE(raw *rawLlamaConfig, flat *rawRopeCfg, byLayer map[stri
 			theta := 500000.0
 			partial := 0.5
 			fullRaw = &rawRopeCfg{RopeType: "default", RopeTheta: &theta, PartialRotaryFactor: &partial}
+		} else if raw.ModelType == "aion_instruct" && byLayer == nil {
+			// AionInstructConfig.convert_rope_params_to_dict: with no rope_parameters
+			// at all, full-attention layers default to YaRN.
+			factor, origMaxPos, betaFast, betaSlow := 16.0, 2048, 32.0, 1.0
+			fullRaw = &rawRopeCfg{RopeType: "yarn", Factor: &factor, OriginalMaxPositionEmbeddings: &origMaxPos, BetaFast: &betaFast, BetaSlow: &betaSlow}
 		}
 	}
 	if slidingRaw == nil {
-		if raw.ModelType == "spark2_5" {
+		// A flat rope_parameters / rope_scaling object applies to every layer type
+		// (Spark 2.5; Aion Instruct when no per-layer-type keys are given).
+		if raw.ModelType == "spark2_5" || (raw.ModelType == "aion_instruct" && byLayer == nil) {
 			if raw.RopeScaling != nil {
 				slidingRaw = raw.RopeScaling
 			} else if flat != nil {
@@ -364,8 +371,12 @@ func resolveRotaryDim(modelType, primaryField string, primary, legacy *rawRopeCf
 			// Glm4MoeConfig.__post_init__ defaults partial_rotary_factor to 0.5.
 			factor = 0.5
 			has = true
-		case "qwen3_next", "qwen3_5", "qwen3_5_moe":
-			// Qwen3-Next and Qwen3.5 default partial_rotary_factor to 0.25.
+		case "glm", "glm4":
+			// GlmConfig and Glm4Config default partial_rotary_factor to 0.5.
+			factor = 0.5
+			has = true
+		case "qwen3_next", "qwen3_5", "qwen3_5_moe", "stablelm":
+			// Qwen3-Next, Qwen3.5, and StableLM default partial_rotary_factor to 0.25.
 			factor = 0.25
 			has = true
 		default:
@@ -375,7 +386,10 @@ func resolveRotaryDim(modelType, primaryField string, primary, legacy *rawRopeCf
 	if factor == 1.0 {
 		return headDim, nil
 	}
-	if modelType != "spark2_5" && modelType != "glm_ocr" && modelType != "glm4_moe" && modelType != "laguna" && modelType != "qwen3_next" && modelType != "qwen3_5" && modelType != "qwen3_5_moe" {
+	switch modelType {
+	case "spark2_5", "glm_ocr", "glm4_moe", "laguna", "qwen3_next", "qwen3_5", "qwen3_5_moe",
+		"glm", "glm4", "stablelm", "qwen":
+	default:
 		return 0, fmt.Errorf("partial_rotary_factor=%g is not implemented for %q", factor, modelType)
 	}
 	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 || factor > 1.0 {
