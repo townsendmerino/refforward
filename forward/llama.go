@@ -26,8 +26,11 @@
 // attention), and bailing_hybrid (Kimi Delta Attention + MLA), and the dense
 // decoders arcee, seed_oss, ernie4_5, helium, glm, glm4, stablelm, olmo, olmo2,
 // exaone4, hunyuan_v1_dense, starcoder2, gpt_bigcode, qwen (Qwen 1), and
-// aion_instruct (c12_load.go), and the sparse MoE decoders granitemoe, olmoe,
-// dots1, and hunyuan_v1_moe. Family
+// aion_instruct (c12_load.go), the sparse MoE decoders granitemoe, olmoe,
+// dots1, and hunyuan_v1_moe, and the three-layer-type hybrid lfm3 (lfm3.go:
+// lfm2's short convolution, with full and sliding attention under per-head QK
+// norm, zero-tail partial RoPE per layer type, a per-head sigmoid output gate,
+// and optional sandwich norms). Family
 // differences map onto shared, named mechanisms on llamaLayer: fused, grouped,
 // or zero-copy transposed Conv1D views (phi3, internlm2, spark2_5, glm_ocr,
 // gpt2, llama4), learned absolute position embeddings (gpt2), sqrt(hidden)

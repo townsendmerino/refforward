@@ -107,6 +107,17 @@ func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
 	if raw.ModelType != "qwen3_next" && raw.ModelType != "qwen3_5" && raw.ModelType != "qwen3_5_moe" && raw.AttnOutputGate != nil {
 		return false, AttnGateNone, fmt.Errorf("attn_output_gate is not implemented for %q", raw.ModelType)
 	}
+	if raw.ModelType == "lfm3" {
+		// Lfm3Attention always gates each head's output by sigmoid(gate_proj(x));
+		// the gate has no config key.
+		if raw.HeadwiseAttnOutputGate != nil {
+			return false, AttnGateNone, fmt.Errorf("headwise_attn_output_gate is only implemented for spark2_5, not %q", raw.ModelType)
+		}
+		if raw.GateAttnActMode != "" {
+			return false, AttnGateNone, fmt.Errorf("gate_attn_act_mode=%q is only implemented for spark2_5, not %q", raw.GateAttnActMode, raw.ModelType)
+		}
+		return true, AttnGateSigmoid, nil
+	}
 	if raw.ModelType == "laguna" {
 		if raw.HeadwiseAttnOutputGate != nil && *raw.HeadwiseAttnOutputGate {
 			return false, AttnGateNone, fmt.Errorf("headwise_attn_output_gate=true is only implemented for spark2_5, not %q", raw.ModelType)

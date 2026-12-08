@@ -19,6 +19,11 @@ type ShortConvConfig struct {
 // aliases (block_ff_dim -> intermediate_size, tie_embedding ->
 // tie_word_embeddings). Non-LFM2 families reject any LFM2-only option by name.
 func resolveLFM2Fields(raw *rawLlamaConfig) (ShortConvConfig, error) {
+	if raw.ModelType == "lfm3" {
+		// LFM3 shares norm_eps, conv_bias, conv_L_cache and tie_embedding;
+		// normalizeLFM3Raw has already refused LFM2's other keys.
+		return resolveLFM3ShortConv(raw)
+	}
 	if raw.ModelType != "lfm2" {
 		return ShortConvConfig{}, rejectLFM2OnlyFields(raw)
 	}
@@ -154,11 +159,11 @@ func resolveLFM2LayerTypes(raw *rawLlamaConfig) ([]string, error) {
 func rejectLFM2OnlyFields(raw *rawLlamaConfig) error {
 	switch {
 	case raw.NormEps != nil:
-		return fmt.Errorf("norm_eps is only implemented for lfm2, not %q", raw.ModelType)
+		return fmt.Errorf("norm_eps is only implemented for lfm2 and lfm3, not %q", raw.ModelType)
 	case raw.ConvBias != nil:
-		return fmt.Errorf("conv_bias is only implemented for lfm2, not %q", raw.ModelType)
+		return fmt.Errorf("conv_bias is only implemented for lfm2 and lfm3, not %q", raw.ModelType)
 	case raw.ConvLCache != nil:
-		return fmt.Errorf("conv_L_cache is only implemented for lfm2, not %q", raw.ModelType)
+		return fmt.Errorf("conv_L_cache is only implemented for lfm2 and lfm3, not %q", raw.ModelType)
 	case raw.BlockMultipleOf != nil:
 		return fmt.Errorf("block_multiple_of is only implemented for lfm2, not %q", raw.ModelType)
 	case raw.BlockFFNDimMultiplier.Set:
@@ -170,7 +175,7 @@ func rejectLFM2OnlyFields(raw *rawLlamaConfig) error {
 	case raw.BlockFFDim != nil:
 		return fmt.Errorf("block_ff_dim is only implemented for lfm2, not %q", raw.ModelType)
 	case raw.TieEmbedding != nil:
-		return fmt.Errorf("tie_embedding is only implemented for lfm2, not %q", raw.ModelType)
+		return fmt.Errorf("tie_embedding is only implemented for lfm2 and lfm3, not %q", raw.ModelType)
 	default:
 		return nil
 	}

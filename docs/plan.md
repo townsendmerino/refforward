@@ -64,7 +64,9 @@ per architecture.
   `gpt_bigcode`, `qwen` (Qwen 1), and `aion_instruct` — done and anchored against goldens that
   goinfer committed first; `docs/anchors.md` says what stands behind each), and C13 sparse MoE
   decoders built the same way (`granitemoe`, `olmoe`, `dots1`, and `hunyuan_v1_moe` — done
-  and anchored, likewise against goinfer's goldens). Each family ships with its own HF anchor
+  and anchored, likewise against goinfer's goldens), and C14 `lfm3` (LFM2's short convolution
+  with full and sliding attention, written from the upstream source and anchored on goinfer's
+  one golden). Each family ships with its own HF anchor
   golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and

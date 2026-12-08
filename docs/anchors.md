@@ -308,6 +308,82 @@ bit-identical.
 
 Not reached by a golden or by that comparison: `hunyuan_v1_moe` with `head_dim` omitted, which Hugging Face cannot run.
 
+### C14 lfm3
+
+LFM3 (`lfm3`) is remote code: three layer types (LFM2's gated short convolution, full attention, sliding-window attention)
+over mechanisms the earlier clusters already have, plus a zero-tail partial RoPE per attention layer type, a per-head
+sigmoid output gate and optional sandwich norms. goinfer wrote the golden straight from Python and committed no script; the
+fixture and golden are copied here unchanged (`forward/c14_lfm3_test.go`, bar 1e-5).
+
+| golden in `testdata/` (+ fixture) | goinfer commit | reference recorded in goinfer | refforward max abs diff |
+|---|---|---|---|
+| `lfm3_tiny_text_golden.json` (+ `lfm3-tiny/`) | `ca9c7d2c0` | HF float32, `modeling_lfm3.py` of `LiquidAI/LFM3-1.7B`, transformers 5.16.1 | 8.732e-7 |
+
+Argmax and the 6-token continuation match exactly. The residual is float32-sized, as for the other float32 goldens: the
+golden's logits carry float32 precision and the reference computes its RMSNorm, RoPE tables and softmax in float32.
+
+**What stands behind it.** The golden's note names the upstream `modeling_lfm3.py`. Copies of that file,
+`configuration_lfm3.py` and `lfm3_conv.py` kept by the session that wrote the golden survive outside the repositories, and
+refforward's implementation was written from them. They were not checked against the published repository. On 2026-12-08
+they were run once, outside the test suite, under transformers 5.16.1 and torch 2.14.0, with one change to the environment:
+stock 5.16.1's base config class renames the layer type `conv` to `linear_attention` (`remap_legacy_layer_types`), while
+`modeling_lfm3.py` builds its masks and picks its layers under `conv`, so unmodified it fails with
+`KeyError: 'linear_attention'`. The run removed that one entry from the rename table. With it removed, the upstream code in
+float32 reproduces the committed golden bit for bit, which is the evidence that the golden was made this way; in float64
+with its float32 casts raised, it agrees with refforward on the fixture to 2.998e-15.
+
+What the golden does constrain is measured by `TestLFM3GoldenExercises`: taking any one of these out of the loaded model
+moves the last-token logits outside the bar. The zero-tail layout of the partial rotation (0.37 against rotating an 8-wide
+prefix), the partial rotation itself (2.0e-3 against rotating the whole head), the sliding layers' own theta (3.4e-2), the
+sliding window (0.49) and its width (0.31 at 5 instead of 4; the 10-token prompt is longer than the window), the output
+gate on either attention layer (0.22, 0.08), the QK norm weights (0.13), each sandwich norm (0.57 to 1.8), and the
+convolution's taps before the current position (1.7).
+
+**Options with no committed golden.** The same run compared random 5-layer models built from a config naming only the
+sizes, and from that config plus one option or combination at a time, 113 in all, on a 12-token prompt. 65 agree with
+refforward to 9.3e-14 on the last-token logits: the sizes-only config (the `i % 4` layer pattern, 4 KV heads, `conv_L_cache`
+7, both class-default RoPE entries, a window of 256); `sliding_window` from 1 to 256, and null on a model with no sliding
+layers; all-conv, all-full, all-sliding and mixed `layer_types`; 1, 3 and 9 layers; `conv_bias`; `conv_L_cache` from 1 to 13;
+`use_sandwich_norm` both ways; `norm_eps`; an untied head by `tie_word_embeddings` and by `tie_embedding`;
+`intermediate_size`; `head_dim` 6, 8, 32 and null; 1 and 2 KV heads; 5 and 8 heads; per-type `rope_theta`; a
+`partial_rotary_factor` of 0.126 to 1 on either attention type, including ones that do not divide the head evenly; and the
+flat `rope_theta` / `rope_type` keys beside the entries, at a value the entries contradict. 21 are options refforward refuses
+by name that the reference runs (`attention_bias=true`, `mlp_bias`, another activation, `linear` and `dynamic` RoPE on the
+sliding layers, a `conv` RoPE entry, a rotation that rotates nothing, conflicting tie keys, a non-positive `sliding_window`
+or `norm_eps`, top-level `rope_theta` and `partial_rotary_factor`, `rms_norm_eps`, and LFM2's `block_*` and `full_attn_idxs`
+keys). 27 the reference itself cannot build or run, and refforward refuses every one of them: among them a RoPE entry with no
+`rope_type` or no `rope_theta`, a missing entry for a layer type in use, `yarn` without
+`original_max_position_embeddings`, `dynamic` and `longrope` on a partial rotation, a null `num_key_value_heads`, and head
+counts that do not divide. The comparison found nothing to fix.
+
+Inside the test suite the options are held by synthetic tests. `TestLFM3SyntheticOptions` compares the forward with
+a second float64 writing of the same math that shares no code with it and takes its options from the test, not from
+`config.Parse`. That second formulation reproduces the committed golden to the same 8.732e-7
+(`TestLFM3RefMatchesGolden`), and the two agree to 1.5e-14 on random checkpoints for: a config naming only the sizes (the
+`i % 4` layer pattern over 9 layers, `num_key_value_heads` 4, `conv_L_cache` 7, both class-default RoPE entries, a
+`sliding_window` of 256 that does not bind); `conv_bias`; `use_sandwich_norm=false`; an untied `lm_head` through
+`tie_embedding`; `head_dim` wider than hidden/heads with `conv_L_cache` 3, another `norm_eps`, a window of 2, and the RoPE
+entries reversed (whole head on full attention, a truncated zero tail on sliding attention); and a model of conv layers
+only with a null `sliding_window`. `TestLFM3ZeroTailRoPEByHand` checks the rotation on eight numbers. Both formulations
+come from one reading of the source, so on their own they guard against a slip in the implementation and not against a
+misreading; the run above is what checks the reading. `config/c14_lfm3_test.go` pins every class default as read from the
+config class.
+
+Where the source leaves a choice, refforward takes the reading that can only refuse:
+
+- `rope_parameters` is read per attention layer type, as `Lfm3RotaryEmbedding` reads it. The flat `rope_theta` /
+  `rope_type` keys that transformers writes beside the entries (the fixture has them, at a theta its sliding entry
+  contradicts) are accepted and ignored. An entry must state `rope_type` and `rope_theta`: the modeling code indexes both
+  without a fallback, and the run confirmed that the reference fails with a `KeyError` when either is absent.
+- `tie_embedding` and `tie_word_embeddings` with different values are refused; upstream lets `tie_embedding` win.
+- A null `num_key_value_heads`, top-level `rope_theta` / `rope_scaling` / `partial_rotary_factor`, `attention_bias=true`
+  and LFM2's `block_*` / `full_attn_idxs` keys are refused by name; `Lfm3Config` has none of them as it was read.
+
+Not reached by the golden, by that comparison or by any test: RoPE types other than `default` (`linear`, `dynamic`, `yarn`,
+`longrope`; refused by name), a partial rotation that rotates nothing (refused), packed documents (`position_ids` that
+restart), padding masks and the reference's KV and convolution caches (refforward runs one unpadded sequence in full), the
+class-default window of 256 on a prompt long enough for it to bind, `lfm3_vl`, and any released LFM3 checkpoint.
+
 ### Code the anchors do not reach
 
 A mutation check of the new vision, heads and Kimi Delta Attention code (flip one operator per line, run the tests) left these

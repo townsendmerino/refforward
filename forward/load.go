@@ -104,6 +104,8 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 			err = loadQwen1Layer(cfg, store, fmt.Sprintf("%sh.%d.", basePfx, i), &layers[i])
 		case "lfm2":
 			err = loadLFM2Layer(cfg, lc, store, pfx, &layers[i])
+		case "lfm3":
+			err = loadLFM3Layer(cfg, lc, store, pfx, &layers[i])
 		case "granitemoehybrid":
 			err = loadGraniteMoeHybridLayer(cfg, lc, store, pfx, &layers[i])
 		case "nemotron_h":
@@ -198,7 +200,7 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 		return "model.", "model.tok_embeddings.weight", "model.norm.weight", "output.weight"
 	case "spark2_5":
 		return "model.", "model.embedding.weight", "model.norm.weight", "lm_head.weight"
-	case "lfm2":
+	case "lfm2", "lfm3":
 		return "model.", "model.embed_tokens.weight", "model.embedding_norm.weight", "lm_head.weight"
 	case "nemotron_h":
 		if store.Has("backbone.embedding.weight") {

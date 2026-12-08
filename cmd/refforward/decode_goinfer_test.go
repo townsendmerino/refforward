@@ -562,6 +562,8 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 		{"olmoe", "olmoe-tiny", 8, emitTextMetaN},
 		{"dots1", "dots1-tiny", 8, emitTextMetaN},
 		{"hunyuan_v1_moe", "hunyuan-moe-tiny", 8, emitTextMetaN},
+		// LFM3 (docs/anchors.md, "C14 lfm3").
+		{"lfm3", "lfm3-tiny", 6, emitTextDefault},
 	} {
 		cases = append(cases, goinferGoldenCase{
 			name:         strings.ReplaceAll(c.ckpt, "-", "_") + "_text",

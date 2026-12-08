@@ -248,9 +248,9 @@ func resolveNormKindAndEps(raw *rawLlamaConfig) (NormKind, float64, error) {
 		}
 		return NormRMSAddOne, eps, nil
 
-	case "lfm2":
+	case "lfm2", "lfm3":
 		if raw.RMSNormEps != nil {
-			return 0, 0, fmt.Errorf("rms_norm_eps is not used by lfm2 (use norm_eps)")
+			return 0, 0, fmt.Errorf("rms_norm_eps is not used by %s (use norm_eps)", raw.ModelType)
 		}
 		eps := 1e-5
 		if raw.NormEps != nil {

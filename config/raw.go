@@ -209,6 +209,10 @@ type rawLlamaConfig struct {
 	UseDynamicNTK       *bool            `json:"use_dynamic_ntk"`
 	UseLognAttn         *bool            `json:"use_logn_attn"`
 	NoBias              *bool            `json:"no_bias"`
+
+	// C14 LFM3 field (the family otherwise reuses LFM2's norm_eps, conv_bias,
+	// conv_L_cache and tie_embedding).
+	UseSandwichNorm *bool `json:"use_sandwich_norm"`
 }
 
 // optIntOrString is a config value that Hugging Face types as "int or str"
