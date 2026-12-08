@@ -219,7 +219,8 @@ transformers and were not re-run:
 `stablelm` and `gpt_bigcode` agree to 2e-15 and the other eleven are 4.6e-9 to 2.7e-7 away; why a float64 re-run does not
 reproduce those eleven more closely was not looked into (the goldens name transformers 5.15.0). Against refforward, only
 `gpt_bigcode`, which has no RoPE, agrees to 1e-15: Hugging Face builds its RoPE tables with `torch.float` and `.float()`
-whatever the model dtype. With those casts raised to float64 (next paragraph) the two agree to 1.8e-13.
+whatever the model dtype, and its eager attention path takes the softmax in float32. With those casts raised to float64
+(next paragraph) the two agree to 1.8e-13.
 
 **Options with no committed golden.** The committed fixtures spell most config keys out, so they do not test the class defaults
 or the options a fixture leaves off. On 2026-12-08 these were compared once, outside the test suite, with Hugging Face
@@ -244,6 +245,46 @@ Not reached by a golden or by that comparison:
   log-n query scaling; refforward refuses a sequence longer than `seq_length`.
 - `helium` and `hunyuan_v1_dense` with `head_dim` omitted: Hugging Face cannot run either at a size that fits a test (Helium's
   output projection needs `heads * head_dim == hidden_size` against a default of 128; HunYuan's default is null).
+
+### C13 sparse MoE decoder goldens
+
+Four sparse MoE decoders from the same two days, with the same history as C12: goldens written straight from Python in goinfer,
+no script committed, fixtures and goldens copied here unchanged (`forward/c13_test.go`, bar 1e-5).
+
+| golden in `testdata/` (+ fixture) | goinfer commit | reference recorded in goinfer | refforward max abs diff | 5.16.1 float64 re-run |
+|---|---|---|---|---|
+| `granitemoe_tiny_text_golden.json` (+ `granitemoe-tiny/`) | `ee7fcc53a` | transformers 5.15.0 float64 | 4.567e-8 | 5.505e-8 |
+| `olmoe_tiny_text_golden.json` (+ `olmoe-tiny/`) | `683c21055` | transformers 5.15.0 float64 | 3.349e-8 | 5.893e-8 |
+| `dots1_tiny_text_golden.json` (+ `dots1-tiny/`) | `683c21055` | transformers 5.15.0 float64 | 3.183e-8 | 3.209e-8 |
+| `hunyuan_v1_moe_tiny_text_golden.json` (+ `hunyuan-moe-tiny/`) | `683c21055` | transformers 5.15.0 float64 | 4.947e-8 | 3.443e-8 |
+
+All four ship in transformers and were re-derived on 2026-12-08 by goinfer's `scripts/verify_tiny_goldens.py` (commit
+`f93563dc0`), which needs `experts_implementation="eager"`: the default grouped-matmul expert kernel refuses float64. The last
+column is that re-run's distance from the committed golden; argmax and continuation match. The float32-sized residual has
+the causes given under C12, and one more: all four routers compute their scores in float32 (`.float()`,
+`type(torch.float32)` or `dtype=torch.float`).
+
+**Options with no committed golden.** Compared once on 2026-12-08 with Hugging Face (transformers 5.16.1) in float64 with the
+float32 casts raised, as for C12: random 5-layer models from configs naming only the sizes (and, for `dots1`, the three expert
+counts its config class leaves null), then one option at a time. `granitemoe`: the four Granite multipliers, expert count and
+top-k, `attention_bias`. `olmoe`: `norm_topk_prob`, expert count under both key names, `attention_bias`. `dots1`:
+`norm_topk_prob`, group-limited routing (2 groups keep 1; 4 groups keep 2), `routed_scaling_factor`, `first_k_dense_replace`,
+two shared experts, and sliding layers from `max_window_layers` and from explicit `layer_types` with a window of 4 on a
+12-token prompt, with a random `e_score_correction_bias`. `hunyuan_v1_moe`: `moe_topk` as a number, as a per-layer list and
+under its alias `num_experts_per_tok`, and `moe_intermediate_size` and `num_shared_expert`, which the modeling code never
+reads. All four: the norm epsilon, `rope_theta`, `tie_word_embeddings`, `num_key_value_heads`. Of 55 variants, 50 agree with
+refforward to 1.3e-13 on the last-token logits, 3 are options refforward refuses by name (`clip_qkv` and `sliding_window` on
+`olmoe`, and a `moe_topk` list whose entries differ), and 2 are configs Hugging Face itself cannot build (`dots1` without its
+expert counts, and a null `moe_intermediate_size`).
+
+The two sets of checkpoints differ in layout, so between them both are covered. The committed fixtures store the experts
+stacked, as transformers 5 holds them in memory. The comparison's checkpoints were written by `save_pretrained`, which
+restores each family's released layout: one `gate_proj`/`up_proj`/`down_proj` module per expert for `olmoe`, `dots1` and
+`hunyuan_v1_moe`, and `router.layer.weight`, `input_linear` and `output_linear` for `granitemoe`. That found one loader gap,
+since fixed: HunYuan MoE loaded only the stacked layout. `TestHunYuanMoEPerExpertLayout` now holds its two layouts
+bit-identical.
+
+Not reached by a golden or by that comparison: `hunyuan_v1_moe` with `head_dim` omitted, which Hugging Face cannot run.
 
 ### Code the anchors do not reach
 

@@ -62,8 +62,10 @@ per architecture.
   their own config keys and tensor names (`arcee`, `seed_oss`, `ernie4_5`, `helium`, `glm`,
   `glm4`, `stablelm`, `olmo`, `olmo2`, `exaone4`, `hunyuan_v1_dense`, `starcoder2`,
   `gpt_bigcode`, `qwen` (Qwen 1), and `aion_instruct` — done and anchored against goldens that
-  goinfer committed first; `docs/anchors.md` says what stands behind each). Each family ships
-  with its own HF anchor golden.
+  goinfer committed first; `docs/anchors.md` says what stands behind each), and C13 sparse MoE
+  decoders built the same way (`granitemoe`, `olmoe`, `dots1`, and `hunyuan_v1_moe` — done
+  and anchored, likewise against goinfer's goldens). Each family ships with its own HF anchor
+  golden.
 - **Phase 3 — Consumer cutover.** Switch `goinfer` and `aikit` golden generation over to
   `refforward` one family at a time. Before swapping any golden, verify the Go oracle and
   the existing Python oracle agree within tolerance on the same checkpoint and prompt.

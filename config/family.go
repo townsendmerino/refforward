@@ -11,7 +11,7 @@ import (
 func defaultRMSNormEps(modelType string) float64 {
 	switch modelType {
 	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "llama4",
-		"arcee", "ernie4_5", "olmo2", "exaone4", "hunyuan_v1_dense":
+		"arcee", "ernie4_5", "olmo2", "exaone4", "hunyuan_v1_dense", "olmoe", "hunyuan_v1_moe":
 		return 1e-5
 	case "glm", "glm4":
 		return 1.5625e-7
@@ -166,18 +166,18 @@ func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
 // 1/sqrt(head_dim)). For other families it returns attnScale 0, which Parse replaces
 // with the standard scale, and rejects any multiplier the config sets.
 func resolveGraniteScalars(raw *rawLlamaConfig) (embMul, attnScale, residMul, logitsScale float64, err error) {
-	if raw.ModelType != "granite" && raw.ModelType != "granitemoehybrid" {
+	if raw.ModelType != "granite" && raw.ModelType != "granitemoehybrid" && raw.ModelType != "granitemoe" {
 		if raw.EmbeddingMultiplier != nil {
-			return 0, 0, 0, 0, fmt.Errorf("embedding_multiplier is only implemented for granite and granitemoehybrid, not %q", raw.ModelType)
+			return 0, 0, 0, 0, fmt.Errorf("embedding_multiplier is only implemented for granite, granitemoe, and granitemoehybrid, not %q", raw.ModelType)
 		}
 		if raw.AttentionMultiplier != nil {
-			return 0, 0, 0, 0, fmt.Errorf("attention_multiplier is only implemented for granite and granitemoehybrid, not %q", raw.ModelType)
+			return 0, 0, 0, 0, fmt.Errorf("attention_multiplier is only implemented for granite, granitemoe, and granitemoehybrid, not %q", raw.ModelType)
 		}
 		if raw.ResidualMultiplier != nil {
-			return 0, 0, 0, 0, fmt.Errorf("residual_multiplier is only implemented for granite and granitemoehybrid, not %q", raw.ModelType)
+			return 0, 0, 0, 0, fmt.Errorf("residual_multiplier is only implemented for granite, granitemoe, and granitemoehybrid, not %q", raw.ModelType)
 		}
 		if raw.LogitsScaling != nil {
-			return 0, 0, 0, 0, fmt.Errorf("logits_scaling is only implemented for granite and granitemoehybrid, not %q", raw.ModelType)
+			return 0, 0, 0, 0, fmt.Errorf("logits_scaling is only implemented for granite, granitemoe, and granitemoehybrid, not %q", raw.ModelType)
 		}
 		return 1.0, 0, 1.0, 1.0, nil
 	}

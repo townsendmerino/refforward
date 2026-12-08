@@ -532,8 +532,8 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 		},
 	}
 
-	// The C12 dense decoders (docs/anchors.md, "C12 dense decoder goldens").
-	// Their goldens were written by three scripts with three layouts: no
+	// The C12 dense decoders (docs/anchors.md, "C12 dense decoder goldens") and
+	// the C13 sparse MoE decoders after them. Their goldens were written by three scripts with three layouts: no
 	// n_new and an 8-token continuation, the default layout, and last_logits
 	// written after the continuation.
 	const emitTextLogitsLast = "argmax=argmax,n_new=n_new,continuation_ids=continuation_ids,last_logits=last_logits"
@@ -557,6 +557,11 @@ func TestDecodeAgainstGoinferGoldens(t *testing.T) {
 		{"starcoder2", "starcoder2-tiny", 6, emitTextLogitsLast},
 		{"gpt_bigcode", "gpt-bigcode-tiny", 6, emitTextLogitsLast},
 		{"qwen", "qwen1-tiny", 6, emitTextLogitsLast},
+		// The C13 sparse MoE decoders (docs/anchors.md, "C13 sparse MoE decoder goldens").
+		{"granitemoe", "granitemoe-tiny", 6, emitTextLogitsLast},
+		{"olmoe", "olmoe-tiny", 8, emitTextMetaN},
+		{"dots1", "dots1-tiny", 8, emitTextMetaN},
+		{"hunyuan_v1_moe", "hunyuan-moe-tiny", 8, emitTextMetaN},
 	} {
 		cases = append(cases, goinferGoldenCase{
 			name:         strings.ReplaceAll(c.ckpt, "-", "_") + "_text",

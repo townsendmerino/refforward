@@ -186,7 +186,7 @@ type LayerConfig struct {
 // decoders mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna,
 // MLA decoders deepseek_v2, deepseek_v3, kimi_k2, hybrid short-convolution
 // decoder lfm2, Mamba-2 hybrids granitemoehybrid and nemotron_h, Gated DeltaNet hybrids, bailing_hybrid,
-// and the C12 dense decoders listed in c12.go).
+// the C12 dense decoders listed in c12.go, and the C13 sparse MoE decoders listed in c13.go).
 type Llama struct {
 	ModelType             string
 	VocabSize             int
@@ -278,13 +278,17 @@ func Parse(data []byte) (Llama, error) {
 		"lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid", "bailing_hybrid",
 		"qwen3_asr", "voxtral",
 		"arcee", "seed_oss", "ernie4_5", "helium", "glm", "glm4", "stablelm", "olmo", "olmo2",
-		"exaone4", "hunyuan_v1_dense", "starcoder2", "gpt_bigcode", "qwen", "aion_instruct":
+		"exaone4", "hunyuan_v1_dense", "starcoder2", "gpt_bigcode", "qwen", "aion_instruct",
+		"granitemoe", "olmoe", "dots1", "hunyuan_v1_moe":
 	default:
-		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h, qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid, bailing_hybrid, qwen3_asr, voxtral, arcee, seed_oss, ernie4_5, helium, glm, glm4, stablelm, olmo, olmo2, exaone4, hunyuan_v1_dense, starcoder2, gpt_bigcode, qwen, aion_instruct)", raw.ModelType)
+		return Llama{}, fmt.Errorf("unsupported model_type %q (supported: llama, qwen2, qwen3, mistral, phi3, internlm2, internlm3, granite, smollm3, ministral3, olmo3, spark2_5, glm_ocr, qwen2_5_vl, qwen3_vl, cohere, cohere2, gpt2, mixtral, qwen2_moe, qwen3_moe, glm4_moe, flint, llama4, laguna, gemma, gemma2, gemma3, gemma4, deepseek_v2, deepseek_v3, kimi_k2, lfm2, granitemoehybrid, nemotron_h, qwen3_next, qwen3_5, qwen3_5_moe, olmo_hybrid, bailing_hybrid, qwen3_asr, voxtral, arcee, seed_oss, ernie4_5, helium, glm, glm4, stablelm, olmo, olmo2, exaone4, hunyuan_v1_dense, starcoder2, gpt_bigcode, qwen, aion_instruct, granitemoe, olmoe, dots1, hunyuan_v1_moe)", raw.ModelType)
 	}
 
 	c12, err := normalizeC12Raw(data, &raw)
 	if err != nil {
+		return Llama{}, err
+	}
+	if err := normalizeC13Raw(data, &raw); err != nil {
 		return Llama{}, err
 	}
 	if err := dropBailingHybridUnusedFields(&raw); err != nil {
@@ -370,7 +374,7 @@ func Parse(data []byte) (Llama, error) {
 			kvHeads = 2
 		case "helium":
 			kvHeads = 20
-		case "stablelm", "exaone4":
+		case "stablelm", "exaone4", "dots1":
 			kvHeads = 32
 		default:
 			kvHeads = raw.NumAttentionHeads
@@ -542,11 +546,11 @@ func Parse(data []byte) (Llama, error) {
 	qkNorm := QKNormNone
 	switch raw.ModelType {
 	case "qwen3", "qwen3_vl", "qwen3_vl_moe", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4", "lfm2", "qwen3_next", "qwen3_5", "qwen3_5_moe", "qwen3_asr",
-		"exaone4", "aion_instruct":
+		"exaone4", "aion_instruct", "dots1":
 		qkNorm = QKNormPerHead
-	case "olmo3", "olmo_hybrid", "olmo2":
+	case "olmo3", "olmo_hybrid", "olmo2", "olmoe":
 		qkNorm = QKNormWhole
-	case "hunyuan_v1_dense":
+	case "hunyuan_v1_dense", "hunyuan_v1_moe":
 		qkNorm = QKNormPerHeadPostRoPE
 	case "glm4_moe":
 		if raw.UseQKNorm != nil && *raw.UseQKNorm {

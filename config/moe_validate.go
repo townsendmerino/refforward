@@ -10,23 +10,23 @@ import (
 )
 
 func rejectCrossMoEFields(raw *rawLlamaConfig) error {
-	isDeepSeekStyle := raw.ModelType == "glm4_moe" || raw.ModelType == "deepseek_v2" || raw.ModelType == "deepseek_v3" || raw.ModelType == "kimi_k2" || raw.ModelType == "bailing_hybrid"
+	isDeepSeekStyle := raw.ModelType == "glm4_moe" || raw.ModelType == "deepseek_v2" || raw.ModelType == "deepseek_v3" || raw.ModelType == "kimi_k2" || raw.ModelType == "bailing_hybrid" || raw.ModelType == "dots1"
 	isGroupSigmoidMoE := isDeepSeekStyle || raw.ModelType == "nemotron_h"
 	if !isDeepSeekStyle && raw.FirstKDenseReplace != nil {
-		return fmt.Errorf("first_k_dense_replace is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, and bailing_hybrid, not %q", raw.ModelType)
+		return fmt.Errorf("first_k_dense_replace is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, and dots1, not %q", raw.ModelType)
 	}
 	if !isGroupSigmoidMoE {
 		switch {
 		case raw.NSharedExperts != nil:
-			return fmt.Errorf("n_shared_experts is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, and nemotron_h, not %q", raw.ModelType)
+			return fmt.Errorf("n_shared_experts is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, dots1, and nemotron_h, not %q", raw.ModelType)
 		case raw.NRoutedExperts != nil:
-			return fmt.Errorf("n_routed_experts is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, and nemotron_h, not %q", raw.ModelType)
+			return fmt.Errorf("n_routed_experts is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, dots1, and nemotron_h, not %q", raw.ModelType)
 		case raw.NGroup != nil:
-			return fmt.Errorf("n_group is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, and nemotron_h, not %q", raw.ModelType)
+			return fmt.Errorf("n_group is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, dots1, and nemotron_h, not %q", raw.ModelType)
 		case raw.TopKGroup != nil:
-			return fmt.Errorf("topk_group is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, and nemotron_h, not %q", raw.ModelType)
+			return fmt.Errorf("topk_group is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, dots1, and nemotron_h, not %q", raw.ModelType)
 		case raw.RoutedScalingFactor != nil:
-			return fmt.Errorf("routed_scaling_factor is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, and nemotron_h, not %q", raw.ModelType)
+			return fmt.Errorf("routed_scaling_factor is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, dots1, and nemotron_h, not %q", raw.ModelType)
 		}
 	}
 	if raw.ModelType != "glm4_moe" && raw.ModelType != "deepseek_v3" && raw.ModelType != "kimi_k2" && raw.ModelType != "bailing_hybrid" {

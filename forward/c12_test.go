@@ -44,7 +44,13 @@ var c12Anchors = []c12Anchor{
 // continuation, and the last-token logits within the anchor's bar.
 func TestAnchorC12Tiny(t *testing.T) {
 	t.Parallel()
-	for _, a := range c12Anchors {
+	runTinyAnchors(t, c12Anchors)
+}
+
+// runTinyAnchors checks each anchor's argmax, greedy continuation, and
+// last-token logits against its golden.
+func runTinyAnchors(t *testing.T, anchors []c12Anchor) {
+	for _, a := range anchors {
 		t.Run(a.label, func(t *testing.T) {
 			t.Parallel()
 			raw, err := os.ReadFile(filepath.Join("..", "testdata", a.golden))

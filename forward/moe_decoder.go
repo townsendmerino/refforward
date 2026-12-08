@@ -1,5 +1,6 @@
 // Decoder sparse Mixture-of-Experts loading and forward pass for Mixtral,
-// Qwen2-MoE, Qwen3-MoE, GLM-4-MoE, Flint, Llama 4, and Laguna.
+// Qwen2-MoE, Qwen3-MoE, GLM-4-MoE, Flint, Llama 4, Laguna, GraniteMoe, OLMoE,
+// Dots1, and HunYuan MoE.
 //
 // Routing and expert-major dispatch are shared with the encoder in forward/moe.go.
 
@@ -103,7 +104,7 @@ func loadDecoderMoELayer(cfg config.Llama, store *safetensors.Store, pfx string)
 			return nil, err
 		}
 
-	case "granitemoehybrid":
+	case "granitemoehybrid", "granitemoe":
 		routerName := pfx + "block_sparse_moe.router.weight"
 		if !store.Has(routerName) && store.Has(pfx+"block_sparse_moe.router.layer.weight") {
 			routerName = pfx + "block_sparse_moe.router.layer.weight"
@@ -122,6 +123,10 @@ func loadDecoderMoELayer(cfg config.Llama, store *safetensors.Store, pfx string)
 		if err := loadStackedExpertsByName(store, guName, dName, nExp, hSize, inter, moe.experts); err != nil {
 			return nil, err
 		}
+		if cfg.ModelType == "granitemoe" {
+			// GraniteMoe has routed experts only; the shared MLP is the hybrid's.
+			break
+		}
 		if err := loadFusedGateUpWidth(store, pfx+"shared_mlp.input_linear.weight", moeCfg.SharedExpertIntermediate, hSize, &moe.sharedGateWeight, &moe.sharedUpWeight); err != nil {
 			return nil, err
 		}
@@ -132,8 +137,27 @@ func loadDecoderMoELayer(cfg config.Llama, store *safetensors.Store, pfx string)
 		moe.sharedDownWeight = contigMatrix(sdw)
 		moe.hasSharedExpert = true
 
+	case "hunyuan_v1_moe":
+		rv, err := viewTensor(store, pfx+"mlp.gate.wg.weight", nExp, hSize)
+		if err != nil {
+			return nil, err
+		}
+		moe.routerWeight = contigMatrix(rv)
+		// Released checkpoints keep one module per expert; transformers 5 holds
+		// the experts stacked in memory and a raw state dict saves them that way.
+		loadExperts := loadPerExpertModules
+		if store.Has(pfx + "mlp.experts.gate_up_proj") {
+			loadExperts = loadStackedExperts
+		}
+		if err := loadExperts(store, pfx+"mlp.experts.", nExp, hSize, inter, moe.experts); err != nil {
+			return nil, err
+		}
+		if err := loadSharedExpert(store, pfx+"mlp.shared_mlp.", hSize, moeCfg.SharedExpertIntermediate, moe); err != nil {
+			return nil, err
+		}
+
 	default:
-		// qwen2_moe, qwen3_moe, glm4_moe, flint, laguna.
+		// qwen2_moe, qwen3_moe, glm4_moe, flint, laguna, olmoe, dots1.
 		rv, err := viewTensor(store, pfx+"mlp.gate.weight", nExp, hSize)
 		if err != nil {
 			return nil, err
@@ -165,27 +189,8 @@ func loadDecoderMoELayer(cfg config.Llama, store *safetensors.Store, pfx string)
 			} else if err := loadStackedExperts(store, pfx+"mlp.experts.", nExp, hSize, inter, moe.experts); err != nil {
 				return nil, err
 			}
-		} else {
-			for e := range nExp {
-				ep := fmt.Sprintf("%smlp.experts.%d.", pfx, e)
-				gw, err := viewTensor(store, ep+"gate_proj.weight", inter, hSize)
-				if err != nil {
-					return nil, err
-				}
-				uw, err := viewTensor(store, ep+"up_proj.weight", inter, hSize)
-				if err != nil {
-					return nil, err
-				}
-				dw, err := viewTensor(store, ep+"down_proj.weight", hSize, inter)
-				if err != nil {
-					return nil, err
-				}
-				moe.experts[e] = decoderExpert{
-					gateWeight: contigMatrix(gw),
-					upWeight:   contigMatrix(uw),
-					downWeight: contigMatrix(dw),
-				}
-			}
+		} else if err := loadPerExpertModules(store, pfx+"mlp.experts.", nExp, hSize, inter, moe.experts); err != nil {
+			return nil, err
 		}
 
 		if moeCfg.SharedExpertIntermediate > 0 {
@@ -208,6 +213,33 @@ func loadDecoderMoELayer(cfg config.Llama, store *safetensors.Store, pfx string)
 	}
 
 	return moe, nil
+}
+
+// loadPerExpertModules reads one gate_proj/up_proj/down_proj module per expert
+// (pfx + "<e>.gate_proj.weight", ...), the layout of checkpoints saved before
+// transformers 5 stacked the experts.
+func loadPerExpertModules(store *safetensors.Store, pfx string, nExp, hSize, inter int, dst []decoderExpert) error {
+	for e := range nExp {
+		ep := fmt.Sprintf("%s%d.", pfx, e)
+		gw, err := viewTensor(store, ep+"gate_proj.weight", inter, hSize)
+		if err != nil {
+			return err
+		}
+		uw, err := viewTensor(store, ep+"up_proj.weight", inter, hSize)
+		if err != nil {
+			return err
+		}
+		dw, err := viewTensor(store, ep+"down_proj.weight", hSize, inter)
+		if err != nil {
+			return err
+		}
+		dst[e] = decoderExpert{
+			gateWeight: contigMatrix(gw),
+			upWeight:   contigMatrix(uw),
+			downWeight: contigMatrix(dw),
+		}
+	}
+	return nil
 }
 
 // loadStackedExperts slices HF transformers v5 3D expert tensors

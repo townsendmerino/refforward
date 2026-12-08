@@ -157,6 +157,14 @@ func resolveMoELayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) (layerT
 			}
 		}
 
+	case "granitemoe", "olmoe", "dots1", "hunyuan_v1_moe":
+		lt, win, err := resolveC13LayerTypes(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		copy(layerTypes, lt)
+		copy(windows, win)
+
 	case "glm4_moe", "deepseek_v2", "deepseek_v3", "kimi_k2":
 		if raw.SlidingWindow != nil && *raw.SlidingWindow > 0 {
 			return nil, nil, nil, fmt.Errorf("sliding_window=%d is not implemented for %s", *raw.SlidingWindow, raw.ModelType)

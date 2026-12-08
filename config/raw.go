@@ -199,6 +199,7 @@ type rawLlamaConfig struct {
 	QKLayerNorm         *bool            `json:"qk_layernorm"`
 	UseParallelResidual *bool            `json:"use_parallel_residual"`
 	ClipQKV             optNullableFloat `json:"clip_qkv"`
+	MoETopK             optIntOrInts     `json:"moe_topk"`
 	NormEpsilon         *float64         `json:"norm_epsilon"`
 	MultiQuery          *bool            `json:"multi_query"`
 	KVChannels          *int             `json:"kv_channels"`

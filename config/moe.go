@@ -60,7 +60,8 @@ type MoEConfig struct {
 func isMoEModelType(modelType string) bool {
 	switch modelType {
 	case "mixtral", "qwen2_moe", "qwen3_moe", "qwen3_vl_moe", "glm4_moe", "flint", "llama4", "laguna",
-		"deepseek_v2", "deepseek_v3", "kimi_k2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5_moe", "bailing_hybrid":
+		"deepseek_v2", "deepseek_v3", "kimi_k2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5_moe", "bailing_hybrid",
+		"granitemoe", "olmoe", "dots1", "hunyuan_v1_moe":
 		return true
 	default:
 		return false
@@ -116,6 +117,14 @@ func resolveMoEConfig(raw *rawLlamaConfig) (MoEConfig, []bool, error) {
 		return resolveQwen35MoeMoE(raw, isMoE)
 	case "bailing_hybrid":
 		return resolveBailingHybridMoE(raw, isMoE)
+	case "granitemoe":
+		return resolveGraniteMoeMoE(raw, isMoE)
+	case "olmoe":
+		return resolveOlmoeMoE(raw, isMoE)
+	case "dots1":
+		return resolveDots1MoE(raw, isMoE)
+	case "hunyuan_v1_moe":
+		return resolveHunYuanMoE(raw, isMoE)
 	default:
 		return MoEConfig{}, nil, fmt.Errorf("unsupported MoE model_type %q", raw.ModelType)
 	}
