@@ -195,7 +195,7 @@ one (`forward/c12_test.go`, bar 1e-5):
 | `olmo_tiny_text_golden.json` (+ `olmo-tiny/`) | `5a1fc7157` | transformers 5.15.0 float64 | 9.586e-8 |
 | `olmo2_tiny_text_golden.json` (+ `olmo2-tiny/`) | `42b277666` | transformers 5.15.0 float64 | 3.689e-7 |
 | `exaone4_tiny_text_golden.json` (+ `exaone4-tiny/`) | `42b277666` | transformers 5.15.0 float64 | 2.235e-7 |
-| `hunyuan_v1_dense_tiny_text_golden.json` (+ `hunyuan-dense-tiny/`) | `5a1fc7157` | transformers 5.15.0 float64 | 1.404e-7 |
+| `hunyuan_v1_dense_tiny_text_golden.json` (+ `hunyuan-dense-tiny/`) | `76417e573` | transformers 5.16.1 float64, from a committed script: "HunYuan V1 rope alpha" below | 1.569e-7 |
 | `starcoder2_tiny_text_golden.json` (+ `starcoder2-tiny/`) | `ee7fcc53a` | transformers 5.15.0 float64 | 1.536e-8 |
 | `gpt_bigcode_tiny_text_golden.json` (+ `gpt-bigcode-tiny/`) | `ee7fcc53a` | transformers 5.15.0 float64 | 1.388e-15 |
 | `qwen1_tiny_text_golden.json` (+ `qwen1-tiny/`; goinfer's `qwen_tiny_text_golden.json`) | `ee7fcc53a` | "PyTorch float64 QWenLMHeadModel reference" | 1.998e-15 |
@@ -278,7 +278,7 @@ no script committed, fixtures and goldens copied here unchanged (`forward/c13_te
 | `granitemoe_tiny_text_golden.json` (+ `granitemoe-tiny/`) | `ee7fcc53a` | transformers 5.15.0 float64 | 4.567e-8 | 5.505e-8 |
 | `olmoe_tiny_text_golden.json` (+ `olmoe-tiny/`) | `683c21055` | transformers 5.15.0 float64 | 3.349e-8 | 5.893e-8 |
 | `dots1_tiny_text_golden.json` (+ `dots1-tiny/`) | `683c21055` | transformers 5.15.0 float64 | 3.183e-8 | 3.209e-8 |
-| `hunyuan_v1_moe_tiny_text_golden.json` (+ `hunyuan-moe-tiny/`) | `683c21055` | transformers 5.15.0 float64 | 4.947e-8 | 3.443e-8 |
+| `hunyuan_v1_moe_tiny_text_golden.json` (+ `hunyuan-moe-tiny/`) | `76417e573` | transformers 5.16.1 float64, from a committed script: "HunYuan V1 rope alpha" below | 2.324e-8 | is the golden |
 
 All four ship in transformers and were re-derived on 2026-12-08 by goinfer's `scripts/verify_tiny_goldens.py` (commit
 `f93563dc0`), which needs `experts_implementation="eager"`: the default grouped-matmul expert kernel refuses float64. The last
@@ -307,6 +307,47 @@ since fixed: HunYuan MoE loaded only the stacked layout. `TestHunYuanMoEPerExper
 bit-identical.
 
 Not reached by a golden or by that comparison: `hunyuan_v1_moe` with `head_dim` omitted, which Hugging Face cannot run.
+
+### HunYuan V1 rope alpha
+
+Every released `hunyuan_v1_dense` and `hunyuan_v1_moe` config sets, beside `rope_theta` 10000,
+
+    "rope_scaling": {"type": "dynamic", "alpha": 1000.0, "factor": 1.0, "beta_fast": 32, "beta_slow": 1,
+                     "mscale": 1.0, "mscale_all_dim": 1.0}
+
+(read on 2026-12-11 from `tencent/Hunyuan-0.5B-Instruct`, `-1.8B-`, `-4B-` and `-7B-Instruct`, their four `-Pretrain`
+siblings and `tencent/Hunyuan-A13B-Instruct`; `tencent/Hunyuan-MT-7B` and `Hunyuan-MT-Chimera-7B` set `alpha` 100000).
+transformers' `HunYuanDenseV1RotaryEmbedding` and `HunYuanMoEV1RotaryEmbedding` turn a rope type of `dynamic` with a
+non-zero `alpha` into one fixed base, `rope_theta * alpha ** (head_dim / (head_dim - 2))` (1.11588e7 at `head_dim` 128),
+and read none of the object's other keys on that path. The two tiny fixtures were first built with `rope_type` `default`,
+so their goldens never took that branch, and refforward's config reader had no `alpha`: it resolved the released configs'
+RoPE at base 10000, as goinfer did.
+
+On 2026-12-11 both fixtures' `config.json` were given the released object (the weights are unchanged: RoPE has none) and
+their goldens were recomputed by goinfer's `scripts/pin_hunyuan_tiny_rope_alpha.py` (goinfer commit `76417e573`)
+under transformers 5.16.1 and torch 2.14.0 in float64, with no KV cache. The script checks the loaded model's rotary
+table against the formula before it runs the prompt, since that table is a non-persistent buffer. They replace the
+goldens of the C12 and C13 tables above, whose rows now name them: refforward reproduces the dense one to 1.569e-7 and the
+MoE one to 2.324e-8, argmax and 8-token continuation exact (`forward/c12_test.go`, bar 1e-5; the residual is the float32
+RoPE table and softmax described under C12). Before the change to refforward the same two tests fail on the new goldens
+with a cosine of 0.99679 (dense) and 0.99833 (MoE). `config/hunyuan_alpha_test.go` pins the resolved base for both model
+types and both spellings, the legacy `rope_scaling` the released configs use and the `rope_parameters` transformers 5
+writes, and the refusals: `alpha` on any other family, on a rope type other than `dynamic`, a negative `alpha`, and a
+`head_dim` of 2.
+
+**Released weights.** Compared once on 2026-12-11, outside the test suite: `tencent/Hunyuan-0.5B-Instruct` (repository
+commit `2359fb220c01`, `model.safetensors` sha256 `a754f42f019f…`) against transformers 5.16.1 in float32, last-token
+logits. A 10-token prompt agrees to 1.594e-5 and a 172-token prompt to 1.004e-4 (cosine within 2.7e-11 of 1), with the
+same argmax. With the alpha branch switched off in the reference itself (rope type `default`), its logits on the
+172-token prompt fall to a cosine of 0.33 at the worst position against its own released configuration, so the prompt
+does tell the two tables apart. That comparison also found that refforward refused every released config by name, over two keys the
+reference's modeling code never reads: `use_qk_norm` (true in every released config) and `attention_head_dim` (a repeat
+of `head_dim`). Both are now accepted for the two HunYuan model types when they change nothing; `use_qk_norm` false and
+an `attention_head_dim` that differs from `head_dim` are still refused.
+
+Not reached: a sequence longer than `max_position_embeddings`, where the reference's `dynamic_rope_update` swaps in the
+stock dynamic-NTK table, which has no `alpha` (refforward refuses a `dynamic` rope past that length); and the MoE on
+released weights (`Hunyuan-A13B`, 13B parameters), which was not run.
 
 ### C14 lfm3
 

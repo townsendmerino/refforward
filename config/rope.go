@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+
+	"github.com/townsendmerino/refforward/internal/fmath"
 )
 
 // parseRopeParameters decodes rope_parameters, which is either a single flat
@@ -275,6 +277,10 @@ func buildRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, topT
 		if src == nil || src.Factor == nil || math.IsNaN(*src.Factor) || math.IsInf(*src.Factor, 0) || *src.Factor <= 0 {
 			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q requires positive factor", srcField, kind)
 		}
+		theta, err = hunyuanAlphaTheta(modelType, srcField, src, theta, headDim)
+		if err != nil {
+			return RoPE{}, 0, 0, err
+		}
 		return RoPE{
 			Type:         "dynamic",
 			Theta:        theta,
@@ -320,6 +326,17 @@ func checkRopeFields(field, modelType string, rc *rawRopeCfg) error {
 	if rc == nil {
 		return nil
 	}
+	if rc.Alpha != nil && *rc.Alpha != 0 {
+		if modelType != "hunyuan_v1_dense" && modelType != "hunyuan_v1_moe" {
+			return fmt.Errorf("%s.alpha is only implemented for hunyuan_v1_dense and hunyuan_v1_moe, not %q", field, modelType)
+		}
+		if a := *rc.Alpha; math.IsNaN(a) || math.IsInf(a, 0) || a < 0 {
+			return fmt.Errorf("%s.alpha must be finite and non-negative, got %g", field, a)
+		}
+		if kind := ropeKindOf(rc); kind != "dynamic" {
+			return fmt.Errorf("%s.alpha is only implemented for kind \"dynamic\", not %q", field, kind)
+		}
+	}
 	if len(rc.ShortFactor) > 0 || len(rc.LongFactor) > 0 {
 		return fmt.Errorf("%s longrope short_factor/long_factor is not implemented", field)
 	}
@@ -333,6 +350,19 @@ func checkRopeFields(field, modelType string, rc *rawRopeCfg) error {
 		}
 	}
 	return nil
+}
+
+// hunyuanAlphaTheta is HunYuan V1's DynamicNTKAlphaRotary: a "dynamic" rope object with a non-zero alpha replaces the
+// base with theta * alpha^(head_dim/(head_dim-2)), once, for every sequence length inside max_position_embeddings (the
+// released hunyuan_v1_dense and hunyuan_v1_moe configs all set alpha). Without alpha the base is theta.
+func hunyuanAlphaTheta(modelType, srcField string, src *rawRopeCfg, theta float64, headDim int) (float64, error) {
+	if src == nil || src.Alpha == nil || *src.Alpha == 0 {
+		return theta, nil
+	}
+	if headDim <= 2 {
+		return 0, fmt.Errorf("%s.alpha requires head_dim > 2 for %s, got %d", srcField, modelType, headDim)
+	}
+	return theta * fmath.Pow(*src.Alpha, float64(headDim)/float64(headDim-2)), nil
 }
 
 // resolveRotaryDim resolves partial_rotary_factor into the leading number of

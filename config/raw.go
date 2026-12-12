@@ -271,6 +271,7 @@ type rawRopeCfg struct {
 	MRoPESection                  []int     `json:"mrope_section"`
 	MRoPEInterleaved              *bool     `json:"mrope_interleaved"`
 	Factor                        *float64  `json:"factor"`
+	Alpha                         *float64  `json:"alpha"`
 	OriginalMaxPositionEmbeddings *int      `json:"original_max_position_embeddings"`
 	BetaFast                      *float64  `json:"beta_fast"`
 	BetaSlow                      *float64  `json:"beta_slow"`

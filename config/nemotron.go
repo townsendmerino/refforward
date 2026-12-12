@@ -383,11 +383,21 @@ func mergeOptFloat(nameA, nameB string, a, b *float64, def float64) (float64, er
 	return def, nil
 }
 
+// hunyuanUnreadAttentionHeadDim reports an attention_head_dim that changes nothing: the released HunYuan V1 configs repeat
+// head_dim under that key, and the reference's modeling code reads only head_dim. A value that differs from head_dim is
+// refused with the other families' message.
+func hunyuanUnreadAttentionHeadDim(raw *rawLlamaConfig) bool {
+	if raw.ModelType != "hunyuan_v1_dense" && raw.ModelType != "hunyuan_v1_moe" {
+		return false
+	}
+	return raw.HeadDim > 0 && raw.HeadDim == *raw.AttentionHeadDim
+}
+
 func rejectNemotronHOnlyFields(raw *rawLlamaConfig) error {
 	switch {
 	case raw.HybridOverridePattern != "":
 		return fmt.Errorf("hybrid_override_pattern is only implemented for nemotron_h, not %q", raw.ModelType)
-	case raw.AttentionHeadDim != nil:
+	case raw.AttentionHeadDim != nil && !hunyuanUnreadAttentionHeadDim(raw):
 		return fmt.Errorf("attention_head_dim is only implemented for nemotron_h, not %q", raw.ModelType)
 	case raw.MLPHiddenAct != "":
 		return fmt.Errorf("mlp_hidden_act is only implemented for nemotron_h, not %q", raw.ModelType)

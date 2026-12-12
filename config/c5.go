@@ -26,6 +26,12 @@ func resolveC5Fields(raw *rawLlamaConfig) (logitScale float64, err error) {
 		}
 	case "glm4_moe", "llama4":
 		// Supported and resolved in Parse.
+	case "hunyuan_v1_dense", "hunyuan_v1_moe":
+		// The released configs set use_qk_norm true; the reference's modeling code never reads the key and always
+		// applies the per-head norm after RoPE.
+		if raw.UseQKNorm != nil && !*raw.UseQKNorm {
+			return 0, fmt.Errorf("use_qk_norm=false is not implemented for %q", raw.ModelType)
+		}
 	default:
 		if raw.UseQKNorm != nil {
 			return 0, fmt.Errorf("use_qk_norm is not implemented for %q", raw.ModelType)
