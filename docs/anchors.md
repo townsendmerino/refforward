@@ -897,3 +897,13 @@ later transformers releases do (`yarn_apply_mscale`). refforward applies it; "wi
 that factor (1.5896 here) added to its scale. The golden was computed without it.
 
 - Phi-3's sliding window (2047) is not exercised by these prompts; only the synthetic test covers it.
+
+### Muse Glimmer (`muse_glimmer`)
+
+`testdata/anchor_muse_glimmer.py` builds `testdata/muse-glimmer-tiny/` in the released `meta-models/Muse-Glimmer-30B`
+layout (`MuseGlimmerForConditionalGeneration` wrapping `text_config` with `model.language_model.*` + `lm_head.weight`:
+weightless embedding RMSNorm, 4-norm centered sandwich with `post_norm_eps=1e-8`, weightless QK RMSNorm with
+`qk_scale_factor=3.87`, `[sliding, sliding, sliding, full]` with NoPE on global layers, per-element sigmoid
+`self_attn.gate_proj`, `output_multiplier` before `final_logit_softcapping=20.0`) and writes
+`testdata/muse_glimmer_tiny_text_golden.json` from `transformers 5.27.1` float64 eager (`TestAnchorMuseGlimmerTiny`:
+argmax 65, 6-token continuation `[65 67 108 108 5 27]`, cosine `1.0000000000`, max abs diff `1.570e-07`).

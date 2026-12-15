@@ -203,6 +203,7 @@ type Llama struct {
 	MaxPositionEmbeddings int
 	NormKind              NormKind
 	RMSNormEps            float64
+	PostNormEps           float64 // optional epsilon for post-attention / post-MLP norms (muse_glimmer); 0 = RMSNormEps
 	LayerNormEps          float64
 	RopeTheta             float64
 	RopeType              string
@@ -280,7 +281,7 @@ func Parse(data []byte) (Llama, error) {
 		"granite", "smollm3", "ministral3", "olmo3",
 		"spark2_5", "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe",
 		"cohere", "cohere2", "gpt2",
-		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "minicpm5_moe", "flint", "llama4", "laguna",
+		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "minicpm5_moe", "muse_glimmer", "flint", "llama4", "laguna",
 		"gemma", "gemma2", "gemma3", "gemma4",
 		"deepseek_v2", "deepseek_v3", "kimi_k2",
 		"lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid", "bailing_hybrid",
@@ -519,6 +520,21 @@ func Parse(data []byte) (Llama, error) {
 	if attnScale == 0 {
 		attnScale = 1.0 / math.Sqrt(float64(headDim))
 	}
+	var postNormEps float64
+	if raw.ModelType == "muse_glimmer" {
+		if raw.QKScaleFactor != nil {
+			attnScale = *raw.QKScaleFactor / math.Sqrt(float64(headDim))
+		}
+		if raw.OutputMultiplier != nil {
+			logitScale = *raw.OutputMultiplier
+		}
+		if raw.FinalLogitSoftcapping.Set && raw.FinalLogitSoftcapping.Val != nil {
+			gemmaRes.finalLogitSoftcap = *raw.FinalLogitSoftcapping.Val
+		}
+		if raw.PostNormEps != nil {
+			postNormEps = *raw.PostNormEps
+		}
+	}
 
 	moeCfg, isMoE, err := resolveMoEConfig(&raw)
 	if err != nil {
@@ -566,7 +582,7 @@ func Parse(data []byte) (Llama, error) {
 	switch raw.ModelType {
 	case "olmo3", "olmo2", "exaone4":
 		normPlacement = NormPostOnly
-	case "glm_ocr", "glm4", "gemma2", "gemma3", "gemma4", "olmicro":
+	case "glm_ocr", "glm4", "gemma2", "gemma3", "gemma4", "olmicro", "muse_glimmer":
 		normPlacement = NormSandwich
 	case "cohere", "cohere2":
 		normPlacement = NormParallel
@@ -585,7 +601,7 @@ func Parse(data []byte) (Llama, error) {
 	qkNorm := QKNormNone
 	switch raw.ModelType {
 	case "qwen3", "qwen3_vl", "qwen3_vl_moe", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4", "lfm2", "qwen3_next", "qwen3_5", "qwen3_5_moe", "qwen3_asr",
-		"exaone4", "aion_instruct", "dots1", "lfm3", "olmicro":
+		"exaone4", "aion_instruct", "dots1", "lfm3", "olmicro", "muse_glimmer":
 		qkNorm = QKNormPerHead
 	case "olmo3", "olmo_hybrid", "olmo2", "olmoe":
 		qkNorm = QKNormWhole
@@ -602,34 +618,40 @@ func Parse(data []byte) (Llama, error) {
 	}
 
 	return Llama{
-		ModelType:               raw.ModelType,
-		VocabSize:               raw.VocabSize,
-		HiddenSize:              raw.HiddenSize,
-		NumHiddenLayers:         raw.NumHiddenLayers,
-		NumAttentionHeads:       raw.NumAttentionHeads,
-		NumKeyValueHeads:        kvHeads,
-		HeadDim:                 headDim,
-		IntermediateSize:        denseInter,
-		MaxPositionEmbeddings:   raw.MaxPositionEmbeddings,
-		NormKind:                normKind,
-		RMSNormEps:              rmsEps,
-		LayerNormEps:            lnEps,
-		RopeTheta:               summaryRoPE.Theta,
-		RopeType:                summaryRoPE.Type,
-		TieWordEmbeddings:       tieEmbed,
-		AttentionBias:           attnBias,
-		HiddenAct:               hiddenAct,
-		AttnOutputGate:          attnOutputGate,
-		AttnGateAct:             attnGateAct,
-		AttnGateFusedInQ:        raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" || raw.ModelType == "minicpm5_moe",
-		AttentionSinks:          raw.ModelType == "flint",
-		LearnedPosEmbed:         raw.ModelType == "gpt2" || raw.ModelType == "gpt_bigcode",
-		NonGatedMLP:             raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h" || raw.ModelType == "gpt_bigcode" || raw.ModelType == "arcee" || raw.ModelType == "starcoder2",
-		MLPBias:                 mlpBias,
-		SingleOpLayers:          raw.ModelType == "nemotron_h",
-		EmbeddingMultiplier:     embMul,
-		EmbedNorm:               raw.ModelType == "olmicro",
-		EmbedNormEps:            olmicro.embedNormEps,
+		ModelType:             raw.ModelType,
+		VocabSize:             raw.VocabSize,
+		HiddenSize:            raw.HiddenSize,
+		NumHiddenLayers:       raw.NumHiddenLayers,
+		NumAttentionHeads:     raw.NumAttentionHeads,
+		NumKeyValueHeads:      kvHeads,
+		HeadDim:               headDim,
+		IntermediateSize:      denseInter,
+		MaxPositionEmbeddings: raw.MaxPositionEmbeddings,
+		NormKind:              normKind,
+		RMSNormEps:            rmsEps,
+		PostNormEps:           postNormEps,
+		LayerNormEps:          lnEps,
+		RopeTheta:             summaryRoPE.Theta,
+		RopeType:              summaryRoPE.Type,
+		TieWordEmbeddings:     tieEmbed,
+		AttentionBias:         attnBias,
+		HiddenAct:             hiddenAct,
+		AttnOutputGate:        attnOutputGate,
+		AttnGateAct:           attnGateAct,
+		AttnGateFusedInQ:      raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" || raw.ModelType == "minicpm5_moe",
+		AttentionSinks:        raw.ModelType == "flint",
+		LearnedPosEmbed:       raw.ModelType == "gpt2" || raw.ModelType == "gpt_bigcode",
+		NonGatedMLP:           raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h" || raw.ModelType == "gpt_bigcode" || raw.ModelType == "arcee" || raw.ModelType == "starcoder2",
+		MLPBias:               mlpBias,
+		SingleOpLayers:        raw.ModelType == "nemotron_h",
+		EmbeddingMultiplier:   embMul,
+		EmbedNorm:             raw.ModelType == "olmicro" || raw.ModelType == "muse_glimmer",
+		EmbedNormEps: func() float64 {
+			if raw.ModelType == "muse_glimmer" {
+				return rmsEps
+			}
+			return olmicro.embedNormEps
+		}(),
 		AttentionScale:          attnScale,
 		ResidualMultiplier:      residMul,
 		LogitsScaling:           logitsScale,

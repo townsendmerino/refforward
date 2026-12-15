@@ -254,13 +254,13 @@ func rejectGemma4OnlyFields(raw *rawLlamaConfig) error {
 
 func rejectGemmaOnlyFields(raw *rawLlamaConfig) error {
 	switch {
-	case raw.HiddenActivation != "":
+	case raw.HiddenActivation != "" && raw.ModelType != "muse_glimmer":
 		return fmt.Errorf("hidden_activation is only implemented for gemma families, not %q", raw.ModelType)
 	case raw.QueryPreAttnScalar != nil:
 		return fmt.Errorf("query_pre_attn_scalar is only implemented for gemma2 and gemma3, not %q", raw.ModelType)
 	case raw.AttnLogitSoftcapping.Set && raw.AttnLogitSoftcapping.Val != nil:
 		return fmt.Errorf("attn_logit_softcapping is only implemented for gemma2, not %q", raw.ModelType)
-	case raw.FinalLogitSoftcapping.Set && raw.FinalLogitSoftcapping.Val != nil:
+	case raw.FinalLogitSoftcapping.Set && raw.FinalLogitSoftcapping.Val != nil && raw.ModelType != "muse_glimmer":
 		return fmt.Errorf("final_logit_softcapping is only implemented for gemma2/gemma3/gemma4, not %q", raw.ModelType)
 	case hasJSONValue(raw.UseBidirectionalAttention):
 		return fmt.Errorf("use_bidirectional_attention is only implemented for gemma families, not %q", raw.ModelType)

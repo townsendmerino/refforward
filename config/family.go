@@ -10,7 +10,7 @@ import (
 
 func defaultRMSNormEps(modelType string) float64 {
 	switch modelType {
-	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "minicpm5_moe", "llama4",
+	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "minicpm5_moe", "muse_glimmer", "llama4",
 		"arcee", "ernie4_5", "olmo2", "exaone4", "hunyuan_v1_dense", "olmoe", "hunyuan_v1_moe":
 		return 1e-5
 	case "glm", "glm4":
@@ -28,7 +28,7 @@ func defaultRopeTheta(modelType string) float64 {
 		return 2000000.0
 	case "ministral3", "qwen2_5_vl", "mixtral", "lfm2":
 		return 1000000.0
-	case "olmo3", "qwen3_vl", "qwen3_vl_moe", "cohere", "llama4", "ernie4_5":
+	case "olmo3", "qwen3_vl", "qwen3_vl_moe", "cohere", "llama4", "ernie4_5", "muse_glimmer":
 		return 500000.0
 	case "helium":
 		return 100000.0
@@ -92,6 +92,15 @@ func resolveHiddenAct(raw *rawLlamaConfig) (Activation, error) {
 		default:
 			return 0, fmt.Errorf("unsupported mlp_hidden_act %q for nemotron_h (only relu2 is implemented)", raw.MLPHiddenAct)
 		}
+	case "muse_glimmer":
+		act := raw.HiddenActivation
+		if act == "" {
+			act = raw.HiddenAct
+		}
+		if act != "" && act != "silu" {
+			return 0, fmt.Errorf("unsupported hidden_activation %q for muse_glimmer (only silu is implemented)", act)
+		}
+		return ActSiLU, nil
 	default:
 		if raw.HiddenAct != "" && raw.HiddenAct != "silu" {
 			return 0, fmt.Errorf("unsupported hidden_act %q (only silu is implemented)", raw.HiddenAct)
@@ -109,6 +118,9 @@ func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
 	}
 	if raw.ModelType != "minicpm5_moe" && raw.UseGatedAttention != nil {
 		return false, AttnGateNone, fmt.Errorf("use_gated_attention is not implemented for %q", raw.ModelType)
+	}
+	if raw.ModelType == "muse_glimmer" {
+		return true, AttnGateSigmoid, nil
 	}
 	if raw.ModelType == "minicpm5_moe" {
 		if raw.UseGatedAttention != nil && !*raw.UseGatedAttention {

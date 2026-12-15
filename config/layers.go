@@ -33,6 +33,20 @@ func resolveLayers(raw *rawLlamaConfig, headDim, kvHeads, denseInter int, layerH
 			useRoPE[i] = lt == "sliding_attention"
 		}
 	}
+	if raw.ModelType == "muse_glimmer" {
+		if len(raw.LayerRoPETheta) > 0 {
+			if len(raw.LayerRoPETheta) != raw.NumHiddenLayers {
+				return nil, RoPE{}, 0, 0, fmt.Errorf("layer_rope_theta has %d entries, want num_hidden_layers=%d", len(raw.LayerRoPETheta), raw.NumHiddenLayers)
+			}
+			for i, th := range raw.LayerRoPETheta {
+				useRoPE[i] = th != 0
+			}
+		} else {
+			for i, lt := range layerTypes {
+				useRoPE[i] = lt == "sliding_attention"
+			}
+		}
+	}
 	if raw.ModelType == "lfm2" || raw.ModelType == "bailing_hybrid" {
 		// LFM2 and bailing_hybrid apply RoPE only on full_attention (GQA/MLA)
 		// layers; conv and KDA layers do not use RoPE.
@@ -215,7 +229,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		case "olmo3", "smollm3", "qwen3", "qwen3_asr", "spark2_5", "qwen2_5_vl", "cohere2",
 			"qwen2_moe", "flint", "llama4", "laguna",
 			"gemma2", "gemma3", "gemma4", "lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid",
-			"exaone4", "aion_instruct", "dots1", "lfm3", "olmicro":
+			"exaone4", "aion_instruct", "dots1", "lfm3", "olmicro", "muse_glimmer":
 		default:
 			return nil, nil, nil, fmt.Errorf("layer_types is not implemented for %q", raw.ModelType)
 		}
@@ -295,7 +309,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 			}
 		}
 
-	case "olmo3":
+	case "olmo3", "muse_glimmer":
 		if len(raw.LayerTypes) > 0 {
 			copy(layerTypes, raw.LayerTypes)
 		} else {

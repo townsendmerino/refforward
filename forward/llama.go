@@ -385,12 +385,12 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 				savedK[l] = ks
 				savedV[l] = vs
 			}
-			addScaled(x, m.normIf(opOut, layer.attnPostNorm, nil), m.cfg.ResidualMultiplier)
+			addScaled(x, m.normIfEps(opOut, layer.attnPostNorm, nil, m.postNormEps()), m.cfg.ResidualMultiplier)
 			if layer.gemma4MoE != nil {
 				addScaled(x, evalGemma4ParallelFFN(x, layer, m.cfg), m.cfg.ResidualMultiplier)
 			} else {
 				mlpOut := m.mlp(layer, m.normIf(x, layer.mlpPreNorm, layer.mlpPreNormBias))
-				addScaled(x, m.normIf(mlpOut, layer.mlpPostNorm, nil), m.cfg.ResidualMultiplier)
+				addScaled(x, m.normIfEps(mlpOut, layer.mlpPostNorm, nil, m.postNormEps()), m.cfg.ResidualMultiplier)
 			}
 		}
 		if layer.ple != nil {
@@ -499,14 +499,25 @@ func (m *Model) embed(inputIDs []int) ([][]float64, error) {
 	return x, nil
 }
 
+func (m *Model) postNormEps() float64 {
+	if m.cfg.PostNormEps > 0 {
+		return m.cfg.PostNormEps
+	}
+	return m.cfg.RMSNormEps
+}
+
 // applyNorm applies the model's configured normalization (RMSNorm, LayerNorm
 // with bias, or bias-free LayerNorm) to a single vector.
 func (m *Model) applyNorm(v, w, b []float64) []float64 {
+	return m.applyNormEps(v, w, b, m.cfg.RMSNormEps)
+}
+
+func (m *Model) applyNormEps(v, w, b []float64, eps float64) []float64 {
 	switch m.cfg.NormKind {
 	case config.NormRMS:
-		return rmsNorm(v, w, m.cfg.RMSNormEps)
+		return rmsNorm(v, w, eps)
 	case config.NormRMSAddOne:
-		return rmsNormAddOne(v, w, m.cfg.RMSNormEps)
+		return rmsNormAddOne(v, w, eps)
 	default:
 		return layerNorm(v, w, b, m.cfg.LayerNormEps)
 	}
@@ -516,12 +527,16 @@ func (m *Model) applyNorm(v, w, b []float64) []float64 {
 // position when w is non-nil, or returns x unchanged when this norm slot is
 // absent for the model's NormPlacement.
 func (m *Model) normIf(x [][]float64, w, b []float64) [][]float64 {
+	return m.normIfEps(x, w, b, m.cfg.RMSNormEps)
+}
+
+func (m *Model) normIfEps(x [][]float64, w, b []float64, eps float64) [][]float64 {
 	if w == nil {
 		return x
 	}
 	out := make([][]float64, len(x))
 	for pos := range x {
-		out[pos] = m.applyNorm(x[pos], w, b)
+		out[pos] = m.applyNormEps(x[pos], w, b, eps)
 	}
 	return out
 }

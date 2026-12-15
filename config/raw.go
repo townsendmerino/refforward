@@ -104,6 +104,10 @@ type rawLlamaConfig struct {
 
 	// C6 Gemma 1-4 fields.
 	HiddenActivation           string                         `json:"hidden_activation"`
+	PostNormEps                *float64                       `json:"post_norm_eps"`
+	QKScaleFactor              *float64                       `json:"qk_scale_factor"`
+	OutputMultiplier           *float64                       `json:"output_multiplier"`
+	LayerRoPETheta             []float64                      `json:"layer_rope_theta"`
 	QueryPreAttnScalar         *float64                       `json:"query_pre_attn_scalar"`
 	AttnLogitSoftcapping       optNullableFloat               `json:"attn_logit_softcapping"`
 	FinalLogitSoftcapping      optNullableFloat               `json:"final_logit_softcapping"`

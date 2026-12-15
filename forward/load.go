@@ -180,7 +180,9 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 
 	var embedNorm []float64
 	if cfg.EmbedNorm {
-		if embedNorm, err = readTensor(store, basePfx+"embed_norm.weight", cfg.HiddenSize); err != nil {
+		if cfg.ModelType == "muse_glimmer" {
+			embedNorm = unitWeight(cfg.HiddenSize)
+		} else if embedNorm, err = readTensor(store, basePfx+"embed_norm.weight", cfg.HiddenSize); err != nil {
 			return nil, err
 		}
 	}
@@ -230,7 +232,7 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 			return "transformer.", "transformer.wte.weight", "transformer.ln_f.weight", "lm_head.weight"
 		}
 		return "", "wte.weight", "ln_f.weight", "lm_head.weight"
-	case "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe":
+	case "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "muse_glimmer":
 		if store.Has("model.language_model.embed_tokens.weight") {
 			return "model.language_model.", "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight"
 		}
@@ -376,6 +378,14 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 			if l.mlpPostNorm, err = readTensor(store, pfx+"post_feedforward_layernorm.weight", cfg.HiddenSize); err != nil {
 				return err
 			}
+			if cfg.ModelType == "muse_glimmer" {
+				// MuseGlimmerTextCenteredRMSNorm multiplies by (1+w), whereas final norm is standard RMSNorm (w).
+				for _, w := range [][]float64{l.attnPreNorm, l.attnPostNorm, l.mlpPreNorm, l.mlpPostNorm} {
+					for i := range w {
+						w[i] += 1.0
+					}
+				}
+			}
 		}
 	case config.NormParallel:
 		// Cohere / Cohere2 parallel block: one shared bias-free input_layernorm
@@ -414,12 +424,17 @@ func loadStandardLayer(cfg config.Llama, lc config.LayerConfig, store *safetenso
 	if !lc.IsDeltaNet {
 		switch cfg.QKNorm {
 		case config.QKNormPerHead:
-			if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", headDim); err != nil {
-				return err
-			}
-			if !l.isKVShared {
-				if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", headDim); err != nil {
+			if cfg.ModelType == "muse_glimmer" {
+				l.qNorm = unitWeight(headDim)
+				l.kNorm = unitWeight(headDim)
+			} else {
+				if l.qNorm, err = readTensor(store, pfx+"self_attn.q_norm.weight", headDim); err != nil {
 					return err
+				}
+				if !l.isKVShared {
+					if l.kNorm, err = readTensor(store, pfx+"self_attn.k_norm.weight", headDim); err != nil {
+						return err
+					}
 				}
 			}
 		case config.QKNormWhole:
@@ -591,6 +606,14 @@ func loadStandardAttentionAt(cfg config.Llama, store *safetensors.Store, attnPfx
 			}
 			l.vWeight = contigMatrix(v)
 		}
+	}
+	if cfg.ModelType == "muse_glimmer" {
+		if v, err = viewTensor(store, attnPfx+"gate_proj.weight", qDim, cfg.HiddenSize); err != nil {
+			return err
+		}
+		l.attnGateWeight = contigMatrix(v)
+		l.attnGateAct = cfg.AttnGateAct
+		l.attnGatePerElement = true
 	}
 	if v, err = viewTensor(store, attnPfx+"o_proj.weight", cfg.HiddenSize, qDim); err != nil {
 		return err
