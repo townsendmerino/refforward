@@ -177,6 +177,7 @@ type rawLlamaConfig struct {
 	MoELatentSize                   *int            `json:"moe_latent_size"`
 	// C8 Gated DeltaNet hybrid fields.
 	AttnOutputGate        *bool `json:"attn_output_gate"`
+	UseGatedAttention     *bool `json:"use_gated_attention"`
 	FullAttentionInterval *int  `json:"full_attention_interval"`
 	LinearConvKernelDim   *int  `json:"linear_conv_kernel_dim"`
 	LinearKeyHeadDim      *int  `json:"linear_key_head_dim"`

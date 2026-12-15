@@ -10,7 +10,7 @@ import (
 
 func defaultRMSNormEps(modelType string) float64 {
 	switch modelType {
-	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "llama4",
+	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "minicpm5_moe", "llama4",
 		"arcee", "ernie4_5", "olmo2", "exaone4", "hunyuan_v1_dense", "olmoe", "hunyuan_v1_moe":
 		return 1e-5
 	case "glm", "glm4":
@@ -106,6 +106,15 @@ func resolveHiddenAct(raw *rawLlamaConfig) (Activation, error) {
 func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
 	if raw.ModelType != "qwen3_next" && raw.ModelType != "qwen3_5" && raw.ModelType != "qwen3_5_moe" && raw.AttnOutputGate != nil {
 		return false, AttnGateNone, fmt.Errorf("attn_output_gate is not implemented for %q", raw.ModelType)
+	}
+	if raw.ModelType != "minicpm5_moe" && raw.UseGatedAttention != nil {
+		return false, AttnGateNone, fmt.Errorf("use_gated_attention is not implemented for %q", raw.ModelType)
+	}
+	if raw.ModelType == "minicpm5_moe" {
+		if raw.UseGatedAttention != nil && !*raw.UseGatedAttention {
+			return false, AttnGateNone, fmt.Errorf("use_gated_attention=false is not supported for minicpm5_moe")
+		}
+		return true, AttnGateSigmoid, nil
 	}
 	if raw.ModelType == "lfm3" {
 		// Lfm3Attention always gates each head's output by sigmoid(gate_proj(x));

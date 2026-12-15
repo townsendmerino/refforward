@@ -675,6 +675,14 @@ positions whose three M-RoPE streams differ are refused. So are the MTP layers, 
 other than `silu`, which the reference runs. Tied block scores agree with the reference only under its deterministic
 rule, as above.
 
+### MiniCPM5-MoE (`minicpm5_moe`)
+
+`minicpm5_moe` (OpenBMB MiniCPM5-15B-A2.5B) combines `glm4_moe`-style sparse MoE (leading dense layer `first_k_dense_replace`, sigmoid router with `e_score_correction_bias`, group top-k, `routed_scaling_factor`, ungated shared expert) with per-element sigmoid attention output gating interleaved inside `q_proj.weight` (`AttnGateFusedInQ`, `use_gated_attention=true`), standard RMSNorm, and full NEOX RoPE.
+
+- **Anchor script:** `testdata/anchor_minicpm5_moe.py` (transformers 5.27.1 `MiniCPM5MoeForCausalLM`, eager attention + eager experts, float64).
+- **Fixture & golden:** `testdata/minicpm5-moe-tiny/` + `testdata/minicpm5_moe_tiny_text_golden.json` (`forward/minicpm5_test.go:TestAnchorMiniCPM5MoeTiny`, bar `1e-6`).
+- **Agreement:** argmax `78 == 78`, 6-token greedy continuation exact (`[78 99 72 126 54 106]`), cosine `1.0000000000`, max abs diff `1.801e-07` (transformers' `MiniCPM5MoeTopkRouter` forces float32 router logits).
+
 ### Code the anchors do not reach
 
 A mutation check of the new vision, heads and Kimi Delta Attention code (flip one operator per line, run the tests) left these

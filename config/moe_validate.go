@@ -10,7 +10,7 @@ import (
 )
 
 func rejectCrossMoEFields(raw *rawLlamaConfig) error {
-	isDeepSeekStyle := raw.ModelType == "glm4_moe" || raw.ModelType == "deepseek_v2" || raw.ModelType == "deepseek_v3" || raw.ModelType == "kimi_k2" || raw.ModelType == "bailing_hybrid" || raw.ModelType == "dots1"
+	isDeepSeekStyle := raw.ModelType == "glm4_moe" || raw.ModelType == "minicpm5_moe" || raw.ModelType == "deepseek_v2" || raw.ModelType == "deepseek_v3" || raw.ModelType == "kimi_k2" || raw.ModelType == "bailing_hybrid" || raw.ModelType == "dots1"
 	isGroupSigmoidMoE := isDeepSeekStyle || raw.ModelType == "nemotron_h"
 	if !isDeepSeekStyle && raw.FirstKDenseReplace != nil {
 		return fmt.Errorf("first_k_dense_replace is only implemented for glm4_moe, deepseek_v2, deepseek_v3, kimi_k2, bailing_hybrid, and dots1, not %q", raw.ModelType)

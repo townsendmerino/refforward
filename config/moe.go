@@ -59,7 +59,7 @@ type MoEConfig struct {
 
 func isMoEModelType(modelType string) bool {
 	switch modelType {
-	case "mixtral", "qwen2_moe", "qwen3_moe", "qwen3_vl_moe", "glm4_moe", "flint", "llama4", "laguna",
+	case "mixtral", "qwen2_moe", "qwen3_moe", "qwen3_vl_moe", "glm4_moe", "minicpm5_moe", "flint", "llama4", "laguna",
 		"deepseek_v2", "deepseek_v3", "kimi_k2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5_moe", "bailing_hybrid",
 		"granitemoe", "olmoe", "dots1", "hunyuan_v1_moe":
 		return true
@@ -95,7 +95,7 @@ func resolveMoEConfig(raw *rawLlamaConfig) (MoEConfig, []bool, error) {
 		return resolveQwen2MoE(raw, isMoE)
 	case "qwen3_moe", "qwen3_vl_moe":
 		return resolveQwen3MoE(raw, isMoE)
-	case "glm4_moe":
+	case "glm4_moe", "minicpm5_moe":
 		return resolveGLM4MoE(raw, isMoE)
 	case "flint":
 		return resolveFlintMoE(raw, isMoE)
