@@ -10,7 +10,7 @@ import (
 
 func defaultRMSNormEps(modelType string) float64 {
 	switch modelType {
-	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "minicpm5_moe", "muse_glimmer", "llama4",
+	case "ministral3", "olmo3", "glm_ocr", "qwen2_5_vl", "mixtral", "glm4_moe", "minicpm5_moe", "muse_glimmer", "nanbeige", "llama4",
 		"arcee", "ernie4_5", "olmo2", "exaone4", "hunyuan_v1_dense", "olmoe", "hunyuan_v1_moe":
 		return 1e-5
 	case "glm", "glm4":

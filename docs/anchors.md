@@ -907,3 +907,11 @@ weightless embedding RMSNorm, 4-norm centered sandwich with `post_norm_eps=1e-8`
 `self_attn.gate_proj`, `output_multiplier` before `final_logit_softcapping=20.0`) and writes
 `testdata/muse_glimmer_tiny_text_golden.json` from `transformers 5.27.1` float64 eager (`TestAnchorMuseGlimmerTiny`:
 argmax 65, 6-token continuation `[65 67 108 108 5 27]`, cosine `1.0000000000`, max abs diff `1.570e-07`).
+
+### Nanbeige (`nanbeige`)
+
+`testdata/anchor_nanbeige.py` builds `testdata/nanbeige-tiny/` from upstream `Nanbeige/Nanbeige4.3-3B`
+(`configuration_nanbeige.py` + `modeling_nanbeige.py`, Apache 2.0: standard Llama Pre2 RMSNorm + GQA + NeoX RoPE +
+SwiGLU MLP looped `num_loops=2` times with `skip_loop_final_norm=false`, applying `model.norm` between loops as well
+as before `lm_head`) and writes `testdata/nanbeige_tiny_text_golden.json` in float64 eager (`TestAnchorNanbeigeTiny`:
+argmax 47, 6-token continuation `[47 5 55 75 55 55]`, cosine `1.0000000000`).

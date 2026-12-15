@@ -136,7 +136,7 @@ func normalizeC12Raw(data []byte, raw *rawLlamaConfig) (c12Fields, error) {
 	}
 	if raw.ModelType != "qwen" {
 		switch {
-		case raw.KVChannels != nil:
+		case raw.KVChannels != nil && raw.ModelType != "nanbeige":
 			return out, fmt.Errorf("kv_channels is only implemented for qwen, not %q", raw.ModelType)
 		case raw.RotaryEmbBase != nil:
 			return out, fmt.Errorf("rotary_emb_base is only implemented for qwen, not %q", raw.ModelType)

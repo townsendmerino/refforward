@@ -204,6 +204,8 @@ type Llama struct {
 	NormKind              NormKind
 	RMSNormEps            float64
 	PostNormEps           float64 // optional epsilon for post-attention / post-MLP norms (muse_glimmer); 0 = RMSNormEps
+	NumLoops              int     // > 1 repeats the physical layer stack (nanbeige)
+	SkipLoopFinalNorm     bool    // nanbeige: when false, apply final norm between loops as well as at the end
 	LayerNormEps          float64
 	RopeTheta             float64
 	RopeType              string
@@ -281,7 +283,7 @@ func Parse(data []byte) (Llama, error) {
 		"granite", "smollm3", "ministral3", "olmo3",
 		"spark2_5", "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe",
 		"cohere", "cohere2", "gpt2",
-		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "minicpm5_moe", "muse_glimmer", "flint", "llama4", "laguna",
+		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "minicpm5_moe", "muse_glimmer", "nanbeige", "flint", "llama4", "laguna",
 		"gemma", "gemma2", "gemma3", "gemma4",
 		"deepseek_v2", "deepseek_v3", "kimi_k2",
 		"lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid", "bailing_hybrid",
@@ -630,22 +632,29 @@ func Parse(data []byte) (Llama, error) {
 		NormKind:              normKind,
 		RMSNormEps:            rmsEps,
 		PostNormEps:           postNormEps,
-		LayerNormEps:          lnEps,
-		RopeTheta:             summaryRoPE.Theta,
-		RopeType:              summaryRoPE.Type,
-		TieWordEmbeddings:     tieEmbed,
-		AttentionBias:         attnBias,
-		HiddenAct:             hiddenAct,
-		AttnOutputGate:        attnOutputGate,
-		AttnGateAct:           attnGateAct,
-		AttnGateFusedInQ:      raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" || raw.ModelType == "minicpm5_moe",
-		AttentionSinks:        raw.ModelType == "flint",
-		LearnedPosEmbed:       raw.ModelType == "gpt2" || raw.ModelType == "gpt_bigcode",
-		NonGatedMLP:           raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h" || raw.ModelType == "gpt_bigcode" || raw.ModelType == "arcee" || raw.ModelType == "starcoder2",
-		MLPBias:               mlpBias,
-		SingleOpLayers:        raw.ModelType == "nemotron_h",
-		EmbeddingMultiplier:   embMul,
-		EmbedNorm:             raw.ModelType == "olmicro" || raw.ModelType == "muse_glimmer",
+		NumLoops: func() int {
+			if raw.ModelType == "nanbeige" && raw.NumLoops != nil && *raw.NumLoops > 1 {
+				return *raw.NumLoops
+			}
+			return 1
+		}(),
+		SkipLoopFinalNorm:   raw.ModelType == "nanbeige" && raw.SkipLoopFinalNorm != nil && *raw.SkipLoopFinalNorm,
+		LayerNormEps:        lnEps,
+		RopeTheta:           summaryRoPE.Theta,
+		RopeType:            summaryRoPE.Type,
+		TieWordEmbeddings:   tieEmbed,
+		AttentionBias:       attnBias,
+		HiddenAct:           hiddenAct,
+		AttnOutputGate:      attnOutputGate,
+		AttnGateAct:         attnGateAct,
+		AttnGateFusedInQ:    raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" || raw.ModelType == "minicpm5_moe",
+		AttentionSinks:      raw.ModelType == "flint",
+		LearnedPosEmbed:     raw.ModelType == "gpt2" || raw.ModelType == "gpt_bigcode",
+		NonGatedMLP:         raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h" || raw.ModelType == "gpt_bigcode" || raw.ModelType == "arcee" || raw.ModelType == "starcoder2",
+		MLPBias:             mlpBias,
+		SingleOpLayers:      raw.ModelType == "nemotron_h",
+		EmbeddingMultiplier: embMul,
+		EmbedNorm:           raw.ModelType == "olmicro" || raw.ModelType == "muse_glimmer",
 		EmbedNormEps: func() float64 {
 			if raw.ModelType == "muse_glimmer" {
 				return rmsEps

@@ -338,93 +338,102 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 	savedK := make([][][]float64, len(m.layers))
 	savedV := make([][][]float64, len(m.layers))
 
-	for l := range m.layers {
-		layer := &m.layers[l]
-		var srcK, srcV [][]float64
-		if layer.isKVShared {
-			srcK = savedK[layer.kvShareSource]
-			srcV = savedV[layer.kvShareSource]
-		}
-		if m.cfg.SingleOpLayers {
-			// Single-op-per-block layout (Nemotron-H): each layer runs one pre-norm
-			// and one operator (Mamba-2, NoPE attention, dense MLP, or MoE) + residual.
-			h := m.normIf(x, layer.attnPreNorm, nil)
-			var opOut [][]float64
-			switch {
-			case layer.mamba2 != nil:
-				opOut = evalMamba2(layer.mamba2, h, m.cfg.HiddenSize)
-			case layer.moe != nil || layer.isMLPOnly:
-				opOut = m.mlp(layer, h)
-			default:
-				opOut, _, _ = m.attention(layer, h, positions, bidirSpans, nil, nil)
+	numLoops := m.cfg.NumLoops
+	if numLoops < 1 {
+		numLoops = 1
+	}
+	for loopIdx := range numLoops {
+		for l := range m.layers {
+			layer := &m.layers[l]
+			var srcK, srcV [][]float64
+			if layer.isKVShared {
+				srcK = savedK[layer.kvShareSource]
+				srcV = savedV[layer.kvShareSource]
 			}
-			addScaled(x, opOut, m.cfg.ResidualMultiplier)
-		} else if m.cfg.NormPlacement == config.NormParallel {
-			// Parallel attention + MLP sharing one input_layernorm (Cohere, Cohere2):
-			// hidden = residual + attn(norm(residual)) + mlp(norm(residual)).
-			h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
-			attnOut, _, _ := m.attention(layer, h, positions, bidirSpans, srcK, srcV)
-			mlpOut := m.mlp(layer, h)
-			addScaled(x, attnOut, m.cfg.ResidualMultiplier)
-			addScaled(x, mlpOut, m.cfg.ResidualMultiplier)
-		} else {
-			var opOut, ks, vs [][]float64
-			h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
-			if layer.shortConv != nil {
-				opOut = evalShortConv(layer.shortConv, h, m.cfg.HiddenSize)
-			} else if layer.mamba2 != nil {
-				opOut = evalMamba2(layer.mamba2, h, m.cfg.HiddenSize)
-			} else if layer.deltaNet != nil {
-				opOut = evalGatedDeltaNet(layer.deltaNet, h, m.cfg.HiddenSize, m.cfg.HiddenAct)
-			} else if layer.kda != nil {
-				opOut = evalKDA(layer.kda, h, m.cfg.HiddenSize, m.cfg.RMSNormEps)
+			if m.cfg.SingleOpLayers {
+				// Single-op-per-block layout (Nemotron-H): each layer runs one pre-norm
+				// and one operator (Mamba-2, NoPE attention, dense MLP, or MoE) + residual.
+				h := m.normIf(x, layer.attnPreNorm, nil)
+				var opOut [][]float64
+				switch {
+				case layer.mamba2 != nil:
+					opOut = evalMamba2(layer.mamba2, h, m.cfg.HiddenSize)
+				case layer.moe != nil || layer.isMLPOnly:
+					opOut = m.mlp(layer, h)
+				default:
+					opOut, _, _ = m.attention(layer, h, positions, bidirSpans, nil, nil)
+				}
+				addScaled(x, opOut, m.cfg.ResidualMultiplier)
+			} else if m.cfg.NormPlacement == config.NormParallel {
+				// Parallel attention + MLP sharing one input_layernorm (Cohere, Cohere2):
+				// hidden = residual + attn(norm(residual)) + mlp(norm(residual)).
+				h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
+				attnOut, _, _ := m.attention(layer, h, positions, bidirSpans, srcK, srcV)
+				mlpOut := m.mlp(layer, h)
+				addScaled(x, attnOut, m.cfg.ResidualMultiplier)
+				addScaled(x, mlpOut, m.cfg.ResidualMultiplier)
 			} else {
-				opOut, ks, vs = m.attention(layer, h, positions, bidirSpans, srcK, srcV)
-			}
-			if isKVSource[l] {
-				savedK[l] = ks
-				savedV[l] = vs
-			}
-			addScaled(x, m.normIfEps(opOut, layer.attnPostNorm, nil, m.postNormEps()), m.cfg.ResidualMultiplier)
-			if layer.gemma4MoE != nil {
-				addScaled(x, evalGemma4ParallelFFN(x, layer, m.cfg), m.cfg.ResidualMultiplier)
-			} else {
-				mlpOut := m.mlp(layer, m.normIf(x, layer.mlpPreNorm, layer.mlpPreNormBias))
-				addScaled(x, m.normIfEps(mlpOut, layer.mlpPostNorm, nil, m.postNormEps()), m.cfg.ResidualMultiplier)
-			}
-		}
-		if layer.ple != nil {
-			pleForLayer := make([][]float64, seqLen)
-			for pos := range seqLen {
-				pleForLayer[pos] = pleInputs[pos][l]
-			}
-			applyPLELayer(x, pleForLayer, layer.ple, m.cfg.HiddenAct, m.cfg.RMSNormEps)
-		}
-		if m.cfg.HasLayerScalar {
-			sc := layer.layerScalar
-			for pos := range x {
-				for d := range x[pos] {
-					x[pos][d] *= sc
+				var opOut, ks, vs [][]float64
+				h := m.normIf(x, layer.attnPreNorm, layer.attnPreNormBias)
+				if layer.shortConv != nil {
+					opOut = evalShortConv(layer.shortConv, h, m.cfg.HiddenSize)
+				} else if layer.mamba2 != nil {
+					opOut = evalMamba2(layer.mamba2, h, m.cfg.HiddenSize)
+				} else if layer.deltaNet != nil {
+					opOut = evalGatedDeltaNet(layer.deltaNet, h, m.cfg.HiddenSize, m.cfg.HiddenAct)
+				} else if layer.kda != nil {
+					opOut = evalKDA(layer.kda, h, m.cfg.HiddenSize, m.cfg.RMSNormEps)
+				} else {
+					opOut, ks, vs = m.attention(layer, h, positions, bidirSpans, srcK, srcV)
+				}
+				if isKVSource[l] {
+					savedK[l] = ks
+					savedV[l] = vs
+				}
+				addScaled(x, m.normIfEps(opOut, layer.attnPostNorm, nil, m.postNormEps()), m.cfg.ResidualMultiplier)
+				if layer.gemma4MoE != nil {
+					addScaled(x, evalGemma4ParallelFFN(x, layer, m.cfg), m.cfg.ResidualMultiplier)
+				} else {
+					mlpOut := m.mlp(layer, m.normIf(x, layer.mlpPreNorm, layer.mlpPreNormBias))
+					addScaled(x, m.normIfEps(mlpOut, layer.mlpPostNorm, nil, m.postNormEps()), m.cfg.ResidualMultiplier)
 				}
 			}
-		}
-		for _, patch := range patches {
-			if l < len(patch.DeepStack) {
-				ds := patch.DeepStack[l]
-				for i, vec := range ds {
-					dst := x[patch.Start+i]
-					for d := range dst {
-						dst[d] += vec[d]
+			if layer.ple != nil {
+				pleForLayer := make([][]float64, seqLen)
+				for pos := range seqLen {
+					pleForLayer[pos] = pleInputs[pos][l]
+				}
+				applyPLELayer(x, pleForLayer, layer.ple, m.cfg.HiddenAct, m.cfg.RMSNormEps)
+			}
+			if m.cfg.HasLayerScalar {
+				sc := layer.layerScalar
+				for pos := range x {
+					for d := range x[pos] {
+						x[pos][d] *= sc
 					}
 				}
 			}
+			for _, patch := range patches {
+				if l < len(patch.DeepStack) {
+					ds := patch.DeepStack[l]
+					for i, vec := range ds {
+						dst := x[patch.Start+i]
+						for d := range dst {
+							dst[d] += vec[d]
+						}
+					}
+				}
+			}
+			if onProgress != nil {
+				onProgress(Progress{
+					Kind: ProgressLayer, Step: step, TotalSteps: totalSteps,
+					Layer: l + 1, TotalLayers: len(m.layers),
+					SeqLen: seqLen, Elapsed: time.Since(start),
+				})
+			}
 		}
-		if onProgress != nil {
-			onProgress(Progress{
-				Kind: ProgressLayer, Step: step, TotalSteps: totalSteps,
-				Layer: l + 1, TotalLayers: len(m.layers),
-				SeqLen: seqLen, Elapsed: time.Since(start),
-			})
+		if loopIdx+1 < numLoops && !m.cfg.SkipLoopFinalNorm {
+			x = m.normIf(x, m.finalNorm, m.finalNormBias)
 		}
 	}
 	return x, nil

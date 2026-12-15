@@ -108,6 +108,8 @@ type rawLlamaConfig struct {
 	QKScaleFactor              *float64                       `json:"qk_scale_factor"`
 	OutputMultiplier           *float64                       `json:"output_multiplier"`
 	LayerRoPETheta             []float64                      `json:"layer_rope_theta"`
+	NumLoops                   *int                           `json:"num_loops"`
+	SkipLoopFinalNorm          *bool                          `json:"skip_loop_final_norm"`
 	QueryPreAttnScalar         *float64                       `json:"query_pre_attn_scalar"`
 	AttnLogitSoftcapping       optNullableFloat               `json:"attn_logit_softcapping"`
 	FinalLogitSoftcapping      optNullableFloat               `json:"final_logit_softcapping"`
