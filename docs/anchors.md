@@ -904,9 +904,12 @@ that factor (1.5896 here) added to its scale. The golden was computed without it
 layout (`MuseGlimmerForConditionalGeneration` wrapping `text_config` with `model.language_model.*` + `lm_head.weight`:
 weightless embedding RMSNorm, 4-norm centered sandwich with `post_norm_eps=1e-8`, weightless QK RMSNorm with
 `qk_scale_factor=3.87`, `[sliding, sliding, sliding, full]` with NoPE on global layers, per-element sigmoid
-`self_attn.gate_proj`, `output_multiplier` before `final_logit_softcapping=20.0`) and writes
-`testdata/muse_glimmer_tiny_text_golden.json` from `transformers 5.27.1` float64 eager (`TestAnchorMuseGlimmerTiny`:
-argmax 65, 6-token continuation `[65 67 108 108 5 27]`, cosine `1.0000000000`, max abs diff `1.570e-07`).
+`self_attn.gate_proj`, `output_multiplier` before `final_logit_softcapping`) and writes
+`testdata/muse_glimmer_tiny_text_golden.json` from `transformers 5.27.1` float64 eager (torch 2.14.0;
+`TestAnchorMuseGlimmerTiny`: argmax 65, 6-token continuation `[65 67 108 108 5 27]`, cosine `1.0000000000`, max abs
+diff `5.598e-08`). The fixture sets `final_logit_softcapping=1.0`, not the released 20.0: its largest logit after
+`output_multiplier` is about 0.29, which a cap of 20 moves by 2e-5, too little for the golden to see. With the fixture's
+cap set back to 20.0 the anchor test fails at max abs diff `7.593e-03`.
 
 ### Nanbeige (`nanbeige`)
 
