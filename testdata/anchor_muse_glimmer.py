@@ -19,8 +19,11 @@ def main():
     # head_dim != hidden_size/num_attention_heads, 3 sliding + 1 full (NoPE) cadence,
     # sliding_window=4 (smaller than prompt length 10 so windowing is exercised),
     # rms_norm_eps=1e-5, post_norm_eps=1e-8, qk_scale_factor=3.87,
-    # output_multiplier=0.19611613513818404, final_logit_softcapping=20.0,
-    # tie_word_embeddings=false.
+    # output_multiplier=0.19611613513818404, tie_word_embeddings=false.
+    # final_logit_softcapping is 1.0, not the released 20.0: this fixture's largest
+    # |logit| after output_multiplier is about 0.29, which a cap of 20 moves by at most 2e-5,
+    # under the parity bar, so the golden could not see the cap. At 1.0 it moves the largest
+    # logit by about 8e-3, and its order relative to output_multiplier matters.
     cfg_dict = {
         "architectures": ["MuseGlimmerForConditionalGeneration"],
         "model_type": "muse_glimmer",
@@ -34,7 +37,7 @@ def main():
             "attention_dropout": 0.0,
             "bos_token_id": 0,
             "eos_token_id": 1,
-            "final_logit_softcapping": 20.0,
+            "final_logit_softcapping": 1.0,
             "head_dim": 16,
             "hidden_activation": "silu",
             "hidden_size": 32,
