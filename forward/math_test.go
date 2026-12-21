@@ -240,6 +240,51 @@ func TestYaRNInvFreqAndAttentionFactor(t *testing.T) {
 	}
 }
 
+func TestLlama3InvFreq(t *testing.T) {
+	t.Parallel()
+
+	// Llama-3.2 smooth-frequency params exercise all three bands (high, smooth, low).
+	r := config.RoPE{
+		Type: "llama3", Theta: 500000.0, Factor: 32.0, OrigMaxPos: 8192,
+		LowFreqFactor: 1.0, HighFreqFactor: 4.0,
+	}
+	plain := ropeInvFreq(64, r.Theta)
+	got := llama3InvFreq(64, r)
+	lowW, highW := 8192.0/1.0, 8192.0/4.0
+	sawHigh, sawSmooth, sawLow := false, false, false
+	for i, f := range plain {
+		w := 2 * math.Pi / f
+		var want float64
+		switch {
+		case w > lowW:
+			want, sawLow = f/r.Factor, true
+		case w < highW:
+			want, sawHigh = f, true
+		default:
+			s := (8192.0/w - 1.0) / (4.0 - 1.0)
+			want, sawSmooth = (1-s)*(f/r.Factor)+s*f, true
+		}
+		if math.Abs(got[i]-want) > 1e-12 {
+			t.Fatalf("llama3[%d] = %.12e, want %.12e", i, got[i], want)
+		}
+	}
+	if !sawHigh || !sawSmooth || !sawLow {
+		t.Fatalf("expected all 3 bands, got high=%v smooth=%v low=%v", sawHigh, sawSmooth, sawLow)
+	}
+
+	// Llama 4 Scout sets low_freq_factor == high_freq_factor == 1.0 (empty smooth band, no NaN).
+	scout := config.RoPE{
+		Type: "llama3", Theta: 500000.0, Factor: 16.0, OrigMaxPos: 8192,
+		LowFreqFactor: 1.0, HighFreqFactor: 1.0,
+	}
+	gotScout := llama3InvFreq(128, scout)
+	for i, v := range gotScout {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			t.Fatalf("scout[%d] = %g, want finite positive", i, v)
+		}
+	}
+}
+
 func TestLayerNorm(t *testing.T) {
 	t.Parallel()
 

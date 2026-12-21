@@ -102,7 +102,7 @@ const (
 
 // RoPE holds the resolved rotary position embedding settings for a layer.
 type RoPE struct {
-	Type      string // "default", "linear", "dynamic", "yarn", or "proportional" (zero-tail partial rotation: gemma4, lfm3)
+	Type      string // "default", "linear", "dynamic", "yarn", "llama3", or "proportional" (zero-tail partial rotation: gemma4, lfm3)
 	Theta     float64
 	RotaryDim int // leading channels of head_dim rotated (== HeadDim when full)
 
@@ -110,9 +110,11 @@ type RoPE struct {
 	MRoPELayout  MRoPELayout
 	MRoPESection [3]int // frequency pair counts for (T, H, W), summing to RotaryDim/2
 
-	// YaRN parameters (populated when Type == "yarn").
+	// YaRN / Llama 3 parameters (Factor/OrigMaxPos shared; LowFreqFactor/HighFreqFactor for Type == "llama3").
 	Factor          float64
 	OrigMaxPos      int
+	LowFreqFactor   float64
+	HighFreqFactor  float64
 	BetaFast        float64
 	BetaSlow        float64
 	AttentionFactor float64 // > 0 overrides the mscale/factor formula
