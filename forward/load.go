@@ -136,6 +136,9 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 			case "linear":
 				layers[i].invFreq = linearInvFreq(rotaryDim, lc.RoPE.Theta, lc.RoPE.Factor)
 				layers[i].ropeAttnFactor = 1.0
+			case "llama3":
+				layers[i].invFreq = llama3InvFreq(rotaryDim, lc.RoPE)
+				layers[i].ropeAttnFactor = 1.0
 			default:
 				layers[i].invFreq = ropeInvFreq(rotaryDim, lc.RoPE.Theta)
 				layers[i].ropeAttnFactor = 1.0

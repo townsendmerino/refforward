@@ -34,6 +34,31 @@ func linearInvFreq(rotaryDim int, theta, factor float64) []float64 {
 	return inv
 }
 
+// llama3InvFreq returns Llama 3 / Llama 4 smooth-frequency RoPE inverse frequencies
+// (_compute_llama3_parameters in HF modeling_rope_utils.py).
+// When LowFreqFactor == HighFreqFactor (Llama 4 Scout), the smooth band is empty:
+// wavelengths strictly greater than OrigMaxPos/LowFreqFactor are divided by Factor,
+// and all others are unchanged.
+func llama3InvFreq(rotaryDim int, r config.RoPE) []float64 {
+	inv := ropeInvFreq(rotaryDim, r.Theta)
+	oldCtx := float64(r.OrigMaxPos)
+	lowWavelen := oldCtx / r.LowFreqFactor
+	highWavelen := oldCtx / r.HighFreqFactor
+	for i, f := range inv {
+		wavelen := 2 * math.Pi / f
+		switch {
+		case wavelen > lowWavelen:
+			inv[i] = f / r.Factor
+		case wavelen < highWavelen || r.HighFreqFactor == r.LowFreqFactor:
+			// high frequency: unchanged
+		default:
+			smooth := (oldCtx/wavelen - r.LowFreqFactor) / (r.HighFreqFactor - r.LowFreqFactor)
+			inv[i] = float64((1-smooth)*(f/r.Factor)) + float64(smooth*f)
+		}
+	}
+	return inv
+}
+
 // proportionalInvFreq returns Gemma 4's proportional partial RoPE inverse
 // frequencies (_compute_proportional_rope_parameters in HF modeling_rope_utils.py).
 // Unlike standard partial RoPE, the exponent denominator is the full headDim,

@@ -280,6 +280,8 @@ type rawRopeCfg struct {
 	Factor                        *float64  `json:"factor"`
 	Alpha                         *float64  `json:"alpha"`
 	OriginalMaxPositionEmbeddings *int      `json:"original_max_position_embeddings"`
+	LowFreqFactor                 *float64  `json:"low_freq_factor"`
+	HighFreqFactor                *float64  `json:"high_freq_factor"`
 	BetaFast                      *float64  `json:"beta_fast"`
 	BetaSlow                      *float64  `json:"beta_slow"`
 	AttentionFactor               *float64  `json:"attention_factor"`

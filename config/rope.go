@@ -300,6 +300,34 @@ func buildRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, topT
 		r.MRoPESection = mropeSection
 		return r, queryBeta, r.OrigMaxPos, nil
 
+	case "llama3":
+		if src == nil || src.Factor == nil || math.IsNaN(*src.Factor) || math.IsInf(*src.Factor, 0) || *src.Factor <= 0 {
+			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q requires positive factor", srcField, kind)
+		}
+		if src.LowFreqFactor == nil || math.IsNaN(*src.LowFreqFactor) || math.IsInf(*src.LowFreqFactor, 0) || *src.LowFreqFactor <= 0 {
+			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q requires positive low_freq_factor", srcField, kind)
+		}
+		if src.HighFreqFactor == nil || math.IsNaN(*src.HighFreqFactor) || math.IsInf(*src.HighFreqFactor, 0) || *src.HighFreqFactor <= 0 {
+			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q requires positive high_freq_factor", srcField, kind)
+		}
+		if *src.LowFreqFactor > *src.HighFreqFactor {
+			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q requires low_freq_factor (%g) <= high_freq_factor (%g)", srcField, kind, *src.LowFreqFactor, *src.HighFreqFactor)
+		}
+		if src.OriginalMaxPositionEmbeddings == nil || *src.OriginalMaxPositionEmbeddings <= 0 {
+			return RoPE{}, 0, 0, fmt.Errorf("%s kind %q requires positive original_max_position_embeddings", srcField, kind)
+		}
+		return RoPE{
+			Type:           "llama3",
+			Theta:          theta,
+			RotaryDim:      rotaryDim,
+			MRoPELayout:    mropeLayout,
+			MRoPESection:   mropeSection,
+			Factor:         *src.Factor,
+			OrigMaxPos:     *src.OriginalMaxPositionEmbeddings,
+			LowFreqFactor:  *src.LowFreqFactor,
+			HighFreqFactor: *src.HighFreqFactor,
+		}, queryBeta, *src.OriginalMaxPositionEmbeddings, nil
+
 	default:
 		return RoPE{}, 0, 0, fmt.Errorf("%s kind %q is not implemented", srcField, kind)
 	}
