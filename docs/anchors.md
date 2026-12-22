@@ -918,3 +918,12 @@ cap set back to 20.0 the anchor test fails at max abs diff `7.593e-03`.
 SwiGLU MLP looped `num_loops=2` times with `skip_loop_final_norm=false`, applying `model.norm` between loops as well
 as before `lm_head`) and writes `testdata/nanbeige_tiny_text_golden.json` in float64 eager (`TestAnchorNanbeigeTiny`:
 argmax 47, 6-token continuation `[47 5 55 75 55 55]`, cosine `1.0000000000`).
+
+### SenseNova Loop (`sensenova_loop`)
+
+`testdata/anchor_sensenova_loop.py` builds `testdata/sensenova-loop-tiny/` from upstream `sensenova/SenseNova-Loop-9B-Preview`
+(`modeling_sensenova_loop.py`, Apache-2.0: `qwen3_5_text` 3:1 Gated DeltaNet / full-attention backbone with
+`loop_settings` `[1,5) x 2` over 6 physical layers → 10 execution steps and 2-stream Manifold-Constrained
+Hyper-Connections `mhc` over `[1,5)` with 20 log-space Sinkhorn iterations) and writes
+`testdata/sensenova_loop_tiny_text_golden.json` in float32 eager (`TestAnchorSenseNovaLoopTiny`: argmax 109,
+6-token continuation `[109 24 111 108 108 21]`, cosine `1.0000000000`, max abs diff `3.053e-06`).

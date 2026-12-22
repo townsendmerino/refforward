@@ -47,7 +47,7 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 	}
 
 	switch wrap.ModelType {
-	case "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "llama4", "gemma3", "gemma4", "muse_glimmer":
+	case "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "llama4", "gemma3", "gemma4", "muse_glimmer":
 		trimmed := bytes.TrimSpace(wrap.TextConfig)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 			// Qwen2.5-VL Hub configs may be saved as flat dicts without text_config.
@@ -69,6 +69,9 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 			return rawLlamaConfig{}, fmt.Errorf("parse %s text_config: %w", wrap.ModelType, err)
 		}
 		wantInner := wrap.ModelType + "_text"
+		if wrap.ModelType == "sensenova_loop" {
+			wantInner = "qwen3_5_text"
+		}
 		if raw.ModelType != "" && raw.ModelType != wantInner {
 			return rawLlamaConfig{}, fmt.Errorf("%s text_config.model_type = %q, want %q", wrap.ModelType, raw.ModelType, wantInner)
 		}
@@ -77,7 +80,7 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 		// Merge wrapper and inner tie_word_embeddings matching HF's config classes:
 		// glm_ocr and qwen2_5_vl forward an inner true value when the wrapper leaves
 		// it false/unset; qwen3_vl and llama4 use the wrapper value when explicitly set.
-		if wrap.ModelType == "qwen3_vl" || wrap.ModelType == "qwen3_vl_moe" || wrap.ModelType == "qwen3_5" || wrap.ModelType == "qwen3_5_moe" || wrap.ModelType == "llama4" || wrap.ModelType == "gemma3" || wrap.ModelType == "gemma4" || wrap.ModelType == "muse_glimmer" {
+		if wrap.ModelType == "qwen3_vl" || wrap.ModelType == "qwen3_vl_moe" || wrap.ModelType == "qwen3_5" || wrap.ModelType == "qwen3_5_moe" || wrap.ModelType == "sensenova_loop" || wrap.ModelType == "llama4" || wrap.ModelType == "gemma3" || wrap.ModelType == "gemma4" || wrap.ModelType == "muse_glimmer" {
 			if wrap.TieWordEmbeddings != nil {
 				raw.TieWordEmbeddings = wrap.TieWordEmbeddings
 			}
@@ -196,7 +199,7 @@ func mropeLayoutFor(modelType string) MRoPELayout {
 	switch modelType {
 	case "qwen2_5_vl":
 		return MRoPEChunked
-	case "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen3_asr":
+	case "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "qwen3_asr":
 		return MRoPEInterleaved
 	case "glm_ocr":
 		return MRoPEPairwise
@@ -270,7 +273,7 @@ func resolveMRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, r
 		switch modelType {
 		case "qwen3_vl", "qwen3_vl_moe":
 			sec = []int{24, 20, 20}
-		case "qwen3_5", "qwen3_5_moe":
+		case "qwen3_5", "qwen3_5_moe", "sensenova_loop":
 			sec = []int{11, 11, 10}
 		case "glm_ocr":
 			sec = []int{8, 12, 12}
@@ -294,7 +297,7 @@ func resolveMRoPE(modelType, primaryField string, primary, legacy *rawRopeCfg, r
 	// Qwen3.5's apply_interleaved_mrope slices [offset : 3*sec[dim] : 3] on a
 	// length-half frequency tensor without requiring sum(mrope_section) == half
 	// (e.g. tiny partial-RoPE configs keep [11, 11, 10] or [3, 3, 2]).
-	if sum != half && modelType != "qwen3_5" && modelType != "qwen3_5_moe" {
+	if sum != half && modelType != "qwen3_5" && modelType != "qwen3_5_moe" && modelType != "sensenova_loop" {
 		return MRoPENone, [3]int{}, fmt.Errorf("mrope_section %v sums to %d, want rotary_dim/2 = %d", sec, sum, half)
 	}
 	return layout, [3]int{sec[0], sec[1], sec[2]}, nil

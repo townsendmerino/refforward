@@ -203,9 +203,11 @@ type Llama struct {
 	MaxPositionEmbeddings int
 	NormKind              NormKind
 	RMSNormEps            float64
-	PostNormEps           float64 // optional epsilon for post-attention / post-MLP norms (muse_glimmer); 0 = RMSNormEps
-	NumLoops              int     // > 1 repeats the physical layer stack (nanbeige)
-	SkipLoopFinalNorm     bool    // nanbeige: when false, apply final norm between loops as well as at the end
+	PostNormEps           float64            // optional epsilon for post-attention / post-MLP norms (muse_glimmer); 0 = RMSNormEps
+	NumLoops              int                // > 1 repeats the physical layer stack (nanbeige)
+	SkipLoopFinalNorm     bool               // nanbeige: when false, apply final norm between loops as well as at the end
+	LoopPlan              []int              // sensenova_loop: physical layer execution schedule; nil = 0..NumHiddenLayers-1
+	MHC                   SenseNovaMHCConfig // sensenova_loop: multi-stream Manifold-Constrained Hyper-Connections
 	LayerNormEps          float64
 	RopeTheta             float64
 	RopeType              string
@@ -286,7 +288,7 @@ func Parse(data []byte) (Llama, error) {
 		"mixtral", "qwen2_moe", "qwen3_moe", "glm4_moe", "minicpm5_moe", "muse_glimmer", "nanbeige", "flint", "llama4", "laguna",
 		"gemma", "gemma2", "gemma3", "gemma4",
 		"deepseek_v2", "deepseek_v3", "kimi_k2",
-		"lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid", "bailing_hybrid",
+		"lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "olmo_hybrid", "bailing_hybrid",
 		"qwen3_asr", "voxtral",
 		"arcee", "seed_oss", "ernie4_5", "helium", "glm", "glm4", "stablelm", "olmo", "olmo2",
 		"exaone4", "hunyuan_v1_dense", "starcoder2", "gpt_bigcode", "qwen", "aion_instruct",
@@ -401,7 +403,7 @@ func Parse(data []byte) (Llama, error) {
 		switch raw.ModelType {
 		case "qwen3_next", "qwen3_5_moe":
 			kvHeads = 2
-		case "qwen3_5":
+		case "qwen3_5", "sensenova_loop":
 			kvHeads = 4
 		case "nemotron_h", "seed_oss", "aion_instruct":
 			kvHeads = 8
@@ -430,7 +432,7 @@ func Parse(data []byte) (Llama, error) {
 		headDim = mlaCfg.QKRopeHeadDim
 	} else if headDim == 0 {
 		switch raw.ModelType {
-		case "qwen3_next", "qwen3_5", "qwen3_5_moe":
+		case "qwen3_next", "qwen3_5", "qwen3_5_moe", "sensenova_loop":
 			headDim = 256
 		case "seed_oss", "ernie4_5", "helium", "glm", "glm4", "aion_instruct":
 			headDim = 128
@@ -602,7 +604,7 @@ func Parse(data []byte) (Llama, error) {
 	}
 	qkNorm := QKNormNone
 	switch raw.ModelType {
-	case "qwen3", "qwen3_vl", "qwen3_vl_moe", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4", "lfm2", "qwen3_next", "qwen3_5", "qwen3_5_moe", "qwen3_asr",
+	case "qwen3", "qwen3_vl", "qwen3_vl_moe", "qwen3_moe", "flint", "laguna", "gemma3", "gemma4", "lfm2", "qwen3_next", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "qwen3_asr",
 		"exaone4", "aion_instruct", "dots1", "lfm3", "olmicro", "muse_glimmer":
 		qkNorm = QKNormPerHead
 	case "olmo3", "olmo_hybrid", "olmo2", "olmoe":
@@ -616,6 +618,16 @@ func Parse(data []byte) (Llama, error) {
 	case "llama4":
 		if raw.UseQKNorm == nil || *raw.UseQKNorm {
 			qkNorm = QKNormL2
+		}
+	}
+
+	var loopPlan []int
+	var mhcCfg SenseNovaMHCConfig
+	if raw.ModelType == "sensenova_loop" {
+		var err error
+		loopPlan, mhcCfg, err = parseSenseNovaLoop(data, raw.NumHiddenLayers)
+		if err != nil {
+			return Llama{}, err
 		}
 	}
 
@@ -639,6 +651,8 @@ func Parse(data []byte) (Llama, error) {
 			return 1
 		}(),
 		SkipLoopFinalNorm:   raw.ModelType == "nanbeige" && raw.SkipLoopFinalNorm != nil && *raw.SkipLoopFinalNorm,
+		LoopPlan:            loopPlan,
+		MHC:                 mhcCfg,
 		LayerNormEps:        lnEps,
 		RopeTheta:           summaryRoPE.Theta,
 		RopeType:            summaryRoPE.Type,
@@ -647,7 +661,7 @@ func Parse(data []byte) (Llama, error) {
 		HiddenAct:           hiddenAct,
 		AttnOutputGate:      attnOutputGate,
 		AttnGateAct:         attnGateAct,
-		AttnGateFusedInQ:    raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" || raw.ModelType == "minicpm5_moe",
+		AttnGateFusedInQ:    raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" || raw.ModelType == "sensenova_loop" || raw.ModelType == "minicpm5_moe",
 		AttentionSinks:      raw.ModelType == "flint",
 		LearnedPosEmbed:     raw.ModelType == "gpt2" || raw.ModelType == "gpt_bigcode",
 		NonGatedMLP:         raw.ModelType == "gpt2" || raw.ModelType == "nemotron_h" || raw.ModelType == "gpt_bigcode" || raw.ModelType == "arcee" || raw.ModelType == "starcoder2",

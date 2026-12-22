@@ -405,7 +405,7 @@ func resolveRotaryDim(modelType, primaryField string, primary, legacy *rawRopeCf
 			// GlmConfig and Glm4Config default partial_rotary_factor to 0.5.
 			factor = 0.5
 			has = true
-		case "qwen3_next", "qwen3_5", "qwen3_5_moe", "stablelm":
+		case "qwen3_next", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "stablelm":
 			// Qwen3-Next, Qwen3.5, and StableLM default partial_rotary_factor to 0.25.
 			factor = 0.25
 			has = true
@@ -417,7 +417,7 @@ func resolveRotaryDim(modelType, primaryField string, primary, legacy *rawRopeCf
 		return headDim, nil
 	}
 	switch modelType {
-	case "spark2_5", "glm_ocr", "glm4_moe", "laguna", "qwen3_next", "qwen3_5", "qwen3_5_moe",
+	case "spark2_5", "glm_ocr", "glm4_moe", "laguna", "qwen3_next", "qwen3_5", "qwen3_5_moe", "sensenova_loop",
 		"glm", "glm4", "stablelm", "qwen":
 	default:
 		return 0, fmt.Errorf("partial_rotary_factor=%g is not implemented for %q", factor, modelType)

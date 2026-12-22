@@ -119,6 +119,14 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 		if err != nil {
 			return nil, err
 		}
+		if cfg.MHC.Enabled && i >= cfg.MHC.Start && i < cfg.MHC.End {
+			if layers[i].mhcAttn, err = loadMHCRouter(cfg, store, pfx+"mhc_attn."); err != nil {
+				return nil, err
+			}
+			if layers[i].mhcFFN, err = loadMHCRouter(cfg, store, pfx+"mhc_ffn."); err != nil {
+				return nil, err
+			}
+		}
 		layers[i].slidingWindow = lc.SlidingWindow
 		layers[i].chunkSize = lc.ChunkSize
 		layers[i].useRoPE = lc.UseRoPE
@@ -232,7 +240,7 @@ func textTensorNames(modelType string, store *safetensors.Store) (basePfx, embed
 			return "transformer.", "transformer.wte.weight", "transformer.ln_f.weight", "lm_head.weight"
 		}
 		return "", "wte.weight", "ln_f.weight", "lm_head.weight"
-	case "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "muse_glimmer":
+	case "glm_ocr", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "muse_glimmer":
 		if store.Has("model.language_model.embed_tokens.weight") {
 			return "model.language_model.", "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight"
 		}

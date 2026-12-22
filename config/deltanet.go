@@ -28,7 +28,7 @@ func (d DeltaNetConfig) Enabled() bool {
 
 func isDeltaNetModelType(modelType string) bool {
 	switch modelType {
-	case "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid", "olmicro":
+	case "qwen3_next", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "olmo_hybrid", "olmicro":
 		return true
 	default:
 		return false

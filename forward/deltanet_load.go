@@ -18,7 +18,7 @@ func loadDeltaNetLayer(cfg config.Llama, store *safetensors.Store, pfx string) (
 	switch cfg.ModelType {
 	case "qwen3_next":
 		return loadQwen3NextDeltaNet(cfg, store, pfx+"linear_attn.")
-	case "qwen3_5", "qwen3_5_moe":
+	case "qwen3_5", "qwen3_5_moe", "sensenova_loop":
 		return loadQwen35DeltaNet(cfg, store, pfx+"linear_attn.")
 	case "olmo_hybrid", "olmicro":
 		// OlmicroGatedDeltaNet has OlmoHybridGatedDeltaNet's tensors and recurrence.

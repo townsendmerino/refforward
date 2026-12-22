@@ -146,6 +146,8 @@ type llamaLayer struct {
 	kda                *kdaLayer           // non-nil on C8 bailing_hybrid KDA layers
 	nsaGateWeight      weightMatrix        // llama-nsa g_proj ([3*heads, hidden]): compressed, selected, sliding gate per head
 	qwen4              *qwen4Layer         // non-nil on every qwen4_moe layer (hyper-connections, PLE, indexer)
+	mhcAttn            *mhcRouter          // non-nil on sensenova_loop MHC layers (attention/linear_attn router)
+	mhcFFN             *mhcRouter          // non-nil on sensenova_loop MHC layers (MLP router)
 
 	numHeads         int                // per-layer query head count (Laguna supports varying head counts)
 	numKVHeads       int                // per-layer KV head count (Gemma 4 global layers)
@@ -342,9 +344,48 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 	if numLoops < 1 {
 		numLoops = 1
 	}
+	plan := m.cfg.LoopPlan
+	if len(plan) == 0 {
+		plan = make([]int, len(m.layers))
+		for i := range m.layers {
+			plan[i] = i
+		}
+	}
+	var mhcRes [][][]float64 // [seqLen][streams][hidden] while inside [mhc.Start, mhc.End)
 	for loopIdx := range numLoops {
-		for l := range m.layers {
+		for _, l := range plan {
 			layer := &m.layers[l]
+			if m.cfg.MHC.Enabled && l >= m.cfg.MHC.Start && l < m.cfg.MHC.End {
+				if l == m.cfg.MHC.Start {
+					mhcRes = make([][][]float64, seqLen)
+					for pos := range seqLen {
+						streams := make([][]float64, m.cfg.MHC.Streams)
+						for s := range streams {
+							row := make([]float64, m.cfg.HiddenSize)
+							copy(row, x[pos])
+							streams[s] = row
+						}
+						mhcRes[pos] = streams
+					}
+				}
+				if err := m.evalMHCLayer(layer, mhcRes, positions, bidirSpans); err != nil {
+					panic(err)
+				}
+				if l == m.cfg.MHC.End-1 {
+					invS := 1.0 / float64(m.cfg.MHC.Streams)
+					for pos := range seqLen {
+						for d := range m.cfg.HiddenSize {
+							var sum float64
+							for s := range m.cfg.MHC.Streams {
+								sum += mhcRes[pos][s][d]
+							}
+							x[pos][d] = sum * invS
+						}
+					}
+					mhcRes = nil
+				}
+				continue
+			}
 			var srcK, srcV [][]float64
 			if layer.isKVShared {
 				srcK = savedK[layer.kvShareSource]

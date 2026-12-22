@@ -228,7 +228,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		switch raw.ModelType {
 		case "olmo3", "smollm3", "qwen3", "qwen3_asr", "spark2_5", "qwen2_5_vl", "cohere2",
 			"qwen2_moe", "flint", "llama4", "laguna",
-			"gemma2", "gemma3", "gemma4", "lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "olmo_hybrid",
+			"gemma2", "gemma3", "gemma4", "lfm2", "granitemoehybrid", "nemotron_h", "qwen3_next", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "olmo_hybrid",
 			"exaone4", "aion_instruct", "dots1", "lfm3", "olmicro", "muse_glimmer":
 		default:
 			return nil, nil, nil, fmt.Errorf("layer_types is not implemented for %q", raw.ModelType)
@@ -537,7 +537,7 @@ func resolveLayerTypesAndWindows(raw *rawLlamaConfig, useRoPE []bool) ([]string,
 		copy(layerTypes, lt)
 		copy(windows, win)
 
-	case "qwen3_5":
+	case "qwen3_5", "sensenova_loop":
 		lt, err := resolveDeltaNetLayerTypes(raw)
 		if err != nil {
 			return nil, nil, nil, err

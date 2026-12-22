@@ -244,7 +244,7 @@ func resolveNormKindAndEps(raw *rawLlamaConfig) (NormKind, float64, error) {
 		}
 		return NormLayerNoBias, eps, nil
 
-	case "gemma", "gemma2", "gemma3", "qwen3_next", "qwen3_5", "qwen3_5_moe":
+	case "gemma", "gemma2", "gemma3", "qwen3_next", "qwen3_5", "qwen3_5_moe", "sensenova_loop":
 		eps := defaultRMSNormEps(raw.ModelType)
 		if raw.RMSNormEps != nil {
 			eps = *raw.RMSNormEps

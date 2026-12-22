@@ -113,7 +113,7 @@ func resolveHiddenAct(raw *rawLlamaConfig) (Activation, error) {
 // head-wise sigmoid g_proj and Laguna's per-head/per-element softplus g_proj),
 // rejecting gate fields on other families and unsupported gate modes by name.
 func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
-	if raw.ModelType != "qwen3_next" && raw.ModelType != "qwen3_5" && raw.ModelType != "qwen3_5_moe" && raw.AttnOutputGate != nil {
+	if raw.ModelType != "qwen3_next" && raw.ModelType != "qwen3_5" && raw.ModelType != "qwen3_5_moe" && raw.ModelType != "sensenova_loop" && raw.AttnOutputGate != nil {
 		return false, AttnGateNone, fmt.Errorf("attn_output_gate is not implemented for %q", raw.ModelType)
 	}
 	if raw.ModelType != "minicpm5_moe" && raw.UseGatedAttention != nil {
@@ -152,7 +152,7 @@ func resolveAttnOutputGate(raw *rawLlamaConfig) (bool, AttnGateAct, error) {
 		}
 		return act != AttnGateNone, act, nil
 	}
-	if raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" || raw.ModelType == "bailing_hybrid" {
+	if raw.ModelType == "qwen3_next" || raw.ModelType == "qwen3_5" || raw.ModelType == "qwen3_5_moe" || raw.ModelType == "sensenova_loop" || raw.ModelType == "bailing_hybrid" {
 		if raw.HeadwiseAttnOutputGate != nil && *raw.HeadwiseAttnOutputGate {
 			return false, AttnGateNone, fmt.Errorf("headwise_attn_output_gate=true is only implemented for spark2_5, not %q", raw.ModelType)
 		}
