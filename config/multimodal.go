@@ -184,6 +184,11 @@ func parseRawConfig(data []byte) (rawLlamaConfig, error) {
 	case "qwen4_moe":
 		return rawLlamaConfig{}, fmt.Errorf("the qwen4_moe multimodal wrapper config is not implemented (only its text decoder, model_type \"qwen4_moe_text\")")
 
+	case "inkling2_loop", "inkling2_loop_text":
+		// Inkling2LoopConfig / Inkling2LoopTextConfig resolve in inkling2_loop.go
+		// from the raw config bytes; only the family name is needed here.
+		return rawLlamaConfig{ModelType: "inkling2_loop"}, nil
+
 	default:
 		var raw rawLlamaConfig
 		if err := json.Unmarshal(data, &raw); err != nil {

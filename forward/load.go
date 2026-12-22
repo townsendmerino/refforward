@@ -50,6 +50,9 @@ func loadFromStore(cfg config.Llama, store *safetensors.Store) (*Model, error) {
 	if cfg.Qwen4.Enabled() {
 		return loadQwen4Model(cfg, store)
 	}
+	if cfg.Inkling2Loop.Enabled() {
+		return loadInkling2LoopModel(cfg, store)
+	}
 	basePfx, embedName, normName, lmHeadName := textTensorNames(cfg.ModelType, store)
 
 	embed, err := viewTensor(store, embedName, cfg.VocabSize, cfg.HiddenSize)
