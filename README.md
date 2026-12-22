@@ -52,3 +52,19 @@ goldens can be regenerated deterministically with `go generate`:
 - `docs/plan.md` — architecture clusters, design rules, and consumer cutover conventions.
 - `docs/anchors.md` — provenance, tolerances, and anchor scripts for every supported architecture.
 - `docs/phase0-clusters.md` — initial inventory of consumer oracle scripts.
+
+## Part of the stack
+
+refforward is the independent parity oracle of a pure-Go local coding stack ([goinfer.dev](https://goinfer.dev)):
+
+- **[tack](https://github.com/townsendmerino/tack)** — a coding agent for macOS that runs only on local models, built on `goinfer` and `ken` (pre-release).
+- **[goinfer](https://github.com/townsendmerino/goinfer)** — pure-Go LLM inference: output your Go structs guarantee, CLI, and local OpenAI/Anthropic server.
+- **[ken](https://github.com/townsendmerino/ken)** — hybrid lexical + semantic code search and Go type queries in one binary (`ken` CLI and `ken-mcp` MCP server).
+- **[aikit](https://github.com/townsendmerino/aikit)** — pure-Go retrieval, quantization and SIMD tensor primitives that `goinfer` and `ken` build on.
+- **refforward** — this repository: zero-dependency `float64` reference forward passes anchoring `goinfer`'s and `aikit`'s parity gates.
+
+**How this is built.** Most of the Go in this repository is written by AI coding sessions directed and reviewed by Francis Townsend-Merino. Every change lands behind automated boundary/no-FMA tests, committed Hugging Face anchor checks, and reproducible golden fixtures.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
