@@ -180,6 +180,7 @@ type Model struct {
 	finalNormBias []float64 // optional final LayerNorm bias (GPT-2 ln_f)
 	lmHead        weightMatrix
 	qwen4Mixer    *qwen4HyperConnection // qwen4_moe final stream mixer, in place of a final norm
+	inkling2      *inkling2LoopModel    // inkling2_loop looped AttnRes / MoE model state
 	closed        bool                  // weight views point into unmapped memory once set
 }
 
@@ -300,6 +301,9 @@ func (m *Model) forwardHidden(x [][]float64, inputIDs []int, positions [][3]int,
 	}
 	if m.qwen4Mixer != nil {
 		return m.forwardQwen4(x, inputIDs, positions, bidirSpans, patches, step, totalSteps, start, onProgress)
+	}
+	if m.inkling2 != nil {
+		return m.forwardInkling2Loop(x, positions, bidirSpans, patches, step, totalSteps, start, onProgress)
 	}
 	if m.cfg.LearnedPosEmbed {
 		if err := m.addLearnedPosEmbed(x, positions); err != nil {
